@@ -1,0 +1,268 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import api from '../services/api.js'
+import useSocket from '../hooks/useSocket.js'
+import BallByBall from '../components/match/BallByBall.jsx'
+import Commentary from '../components/match/Commentary.jsx'
+import MatchInfo from '../components/match/MatchInfo.jsx'
+import Scoreboard from '../components/match/Scoreboard.jsx'
+
+function mergeCommentaryEntries(currentEntries, incomingEntries) {
+  const entriesBySeq = new Map(currentEntries.map((entry) => [entry.seq, entry]))
+  for (const entry of incomingEntries) {
+    if (Number.isSafeInteger(entry.seq)) {
+      const currentEntry = entriesBySeq.get(entry.seq)
+      if (currentEntry?.status === 'ready' && entry.status !== 'ready') continue
+      entriesBySeq.set(entry.seq, { ...currentEntry, ...entry })
+    }
+  }
+  return Array.from(entriesBySeq.values()).sort((left, right) => left.seq - right.seq)
+}
+
+export default function MatchPage() {
+  const { id } = useParams()
+  const [match, setMatch] = useState(null)
+  const [balls, setBalls] = useState([])
+  const [commentaryEntries, setCommentaryEntries] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [scoreError, setScoreError] = useState('')
+  const [commentaryError, setCommentaryError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
+  const latestSeq = balls.reduce((latest, ball) => Math.max(latest, ball.seq || 0), 0)
+
+  useEffect(() => {
+    let active = true
+
+    async function loadMatch() {
+      setLoading(true)
+      setError('')
+      setScoreError('')
+      setCommentaryError('')
+      setMatch(null)
+      setBalls([])
+      setCommentaryEntries([])
+
+      try {
+        const [matchResult, ballsResult, commentaryResult] = await Promise.allSettled([
+          api.get(`/matches/${encodeURIComponent(id)}`),
+          api.get(`/matches/${encodeURIComponent(id)}/balls`, {
+            params: { since: 0 },
+          }),
+          api.get(`/matches/${encodeURIComponent(id)}/commentary`),
+        ])
+        if (matchResult.status === 'rejected') throw matchResult.reason
+        if (ballsResult.status === 'rejected') throw ballsResult.reason
+
+        const matchResponse = matchResult.value
+        const ballsResponse = ballsResult.value
+        const matchRecord = matchResponse.data.match
+        const initialBalls = ballsResponse.data.balls || []
+        const initialCommentary = commentaryResult.status === 'fulfilled'
+          ? commentaryResult.value.data.commentary || []
+          : []
+
+        if (active) {
+          setMatch(matchRecord)
+          setBalls(initialBalls.sort((left, right) => left.seq - right.seq))
+          setCommentaryEntries(initialCommentary.sort((left, right) => left.seq - right.seq))
+          if (commentaryResult.status === 'rejected') {
+            setCommentaryError(
+              commentaryResult.reason.response?.data?.message ||
+              'Commentary could not be loaded.'
+            )
+          }
+        }
+      } catch (requestError) {
+        if (active) {
+          setError(
+            requestError.response?.data?.message ||
+            requestError.message ||
+            'Unable to load this match.'
+          )
+        }
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+
+    loadMatch()
+    return () => {
+      active = false
+    }
+  }, [id, reloadKey])
+
+  const refreshMatch = useCallback(() => {
+    api.get(`/matches/${encodeURIComponent(id)}`)
+      .then(({ data }) => {
+        if (data.match) {
+          setMatch((currentMatch) => (
+            currentMatch && currentMatch.lastBallSeq > data.match.lastBallSeq
+              ? currentMatch
+              : data.match
+          ))
+          setScoreError('')
+        }
+      })
+      .catch((requestError) => {
+        setScoreError(
+          requestError.response?.data?.message ||
+          'A new delivery arrived, but the latest score could not be refreshed.'
+        )
+      })
+  }, [id])
+
+  const refreshCommentary = useCallback(() => {
+    api.get(`/matches/${encodeURIComponent(id)}/commentary`)
+      .then(({ data }) => {
+        setCommentaryEntries((currentEntries) => (
+          mergeCommentaryEntries(currentEntries, data.commentary || [])
+        ))
+        setCommentaryError('')
+      })
+      .catch((requestError) => {
+        setCommentaryError(
+          requestError.response?.data?.message ||
+          'Commentary could not be refreshed.'
+        )
+      })
+  }, [id])
+
+  const handleBall = useCallback((ball, scoreSnapshot) => {
+    setBalls((currentBalls) => {
+      if (currentBalls.some((currentBall) => currentBall.seq === ball.seq)) {
+        return currentBalls
+      }
+      return [...currentBalls, ball].sort((left, right) => left.seq - right.seq)
+    })
+
+    setCommentaryEntries((currentEntries) => mergeCommentaryEntries(
+      currentEntries,
+      [{
+        matchId: id,
+        seq: ball.seq,
+        innings: ball.innings,
+        overNumber: ball.overNumber,
+        ballNumber: ball.ballNumber,
+        status: 'pending',
+        text: null,
+      }]
+    ))
+
+    if (scoreSnapshot?.matchId === id && scoreSnapshot.lastBallSeq >= ball.seq) {
+      setMatch((currentMatch) => (
+        currentMatch && currentMatch.lastBallSeq > scoreSnapshot.lastBallSeq
+          ? currentMatch
+          : { ...currentMatch, ...scoreSnapshot }
+      ))
+      setScoreError('')
+    }
+  }, [id])
+
+  const handleCommentary = useCallback((commentary) => {
+    setCommentaryEntries((currentEntries) => (
+      mergeCommentaryEntries(currentEntries, [commentary])
+    ))
+  }, [])
+
+  const handleSocketOpen = useCallback(() => {
+    refreshMatch()
+    refreshCommentary()
+  }, [refreshCommentary, refreshMatch])
+
+  const connectionStatus = useSocket({
+    matchId: id,
+    since: latestSeq,
+    onBall: handleBall,
+    onCommentary: handleCommentary,
+    onOpen: handleSocketOpen,
+    enabled: Boolean(match) && match.matchId === id && !loading,
+  })
+
+  const statusStyle = connectionStatus === 'connected'
+    ? 'bg-emerald-50 text-[#16A34A]'
+    : connectionStatus === 'reconnecting'
+      ? 'bg-amber-50 text-amber-800'
+      : 'bg-slate-100 text-slate-600'
+
+  return (
+    <div className="min-h-full bg-[#F8FAFC]">
+      <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
+        <header className="mb-7 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-[#2563EB]">
+              Matches <span className="px-1 text-slate-400">/</span> Match centre
+            </p>
+            <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-950 sm:text-4xl">
+              {match?.teams?.map((team) => team.name).join(' vs ') || 'Match Centre'}
+            </h1>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600 sm:text-base">
+              Live score, ball-by-ball timeline, and match updates.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            {match && (
+              <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-semibold ${statusStyle}`}>
+                <span className={`h-2 w-2 rounded-full ${
+                  connectionStatus === 'connected'
+                    ? 'bg-[#16A34A]'
+                    : connectionStatus === 'reconnecting'
+                      ? 'bg-amber-500'
+                      : 'bg-slate-400'
+                }`} />
+                Updates {connectionStatus}
+              </span>
+            )}
+            {match && (
+              <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+                match.status === 'live'
+                  ? 'bg-emerald-50 text-[#16A34A]'
+                  : 'bg-slate-200 text-slate-700'
+              }`}>
+                {match.status}
+              </span>
+            )}
+            <Link
+              to="/"
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-blue-300 hover:text-blue-700"
+            >
+              Home
+            </Link>
+          </div>
+        </header>
+
+        {loading ? (
+          <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center" role="status">
+            <p className="text-sm font-medium text-slate-600">Loading match centre…</p>
+          </div>
+        ) : error ? (
+          <section className="rounded-2xl border border-rose-200 bg-white p-6 text-center" role="alert">
+            <h2 className="text-lg font-bold text-slate-900">Unable to load match</h2>
+            <p className="mt-2 text-sm text-rose-700">{error}</p>
+            <button
+              type="button"
+              onClick={() => setReloadKey((key) => key + 1)}
+              className="mt-4 rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+            >
+              Try again
+            </button>
+          </section>
+        ) : match ? (
+          <div className="space-y-6">
+            {scoreError && (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status">
+                {scoreError}
+              </p>
+            )}
+            <Scoreboard score={match} />
+            <MatchInfo match={match} />
+            <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
+              <BallByBall events={balls} />
+              <Commentary entries={commentaryEntries} error={commentaryError} />
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}
