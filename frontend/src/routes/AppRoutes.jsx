@@ -20,6 +20,7 @@ export default function AppRoutes() {
       <Route path="/predictions/overview" element={<PredictionOverview />} />
       <Route path="/predictions/:id" element={<Predictions />} />
       <Route path="/leaderboard/:id" element={<Leaderboard />} />
+      <Route path="/chat/general" element={<Navigate to="/chat/demo" replace />} />
       <Route path="/chat/:id" element={<Chat />} />
       <Route path="/ask/:id" element={<AskMatch />} />
       <Route path="/login" element={<Login />} />

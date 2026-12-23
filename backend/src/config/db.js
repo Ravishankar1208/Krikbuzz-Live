@@ -5,6 +5,7 @@ const Match = require('../models/Match')
 const Ball = require('../models/Ball')
 const Commentary = require('../models/Commentary')
 const Prediction = require('../models/Prediction')
+const ChatMessage = require('../models/Message')
 
 let connectionPromise
 
@@ -34,6 +35,7 @@ async function connectDB() {
           Ball.init(),
           Commentary.init(),
           Prediction.init(),
+          ChatMessage.init(),
         ])
       } catch (_error) {
         throw new Error('MongoDB indexes could not be initialized. Check existing account data.')

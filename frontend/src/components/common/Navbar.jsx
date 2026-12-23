@@ -7,7 +7,7 @@ const navigationLinks = [
   { label: 'Matches', to: '/matches/demo', section: '/matches/' },
   { label: 'Predictions', to: '/predictions/overview', section: '/predictions/' },
   { label: 'Leaderboard', to: '/leaderboard/overall', section: '/leaderboard/' },
-  { label: 'Fan Chat', to: '/chat/general', section: '/chat/' },
+  { label: 'Fan Chat', to: '/chat/demo', section: '/chat/' },
   { label: 'Ask AI', to: '/ask/match', section: '/ask/' },
   { label: 'Login', to: '/login', section: '/login', isButton: true },
 ]

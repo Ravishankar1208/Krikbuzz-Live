@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import api from '../services/api.js'
 import useSocket from '../hooks/useSocket.js'
@@ -6,6 +6,9 @@ import BallByBall from '../components/match/BallByBall.jsx'
 import Commentary from '../components/match/Commentary.jsx'
 import MatchInfo from '../components/match/MatchInfo.jsx'
 import Scoreboard from '../components/match/Scoreboard.jsx'
+import LiveChat from '../components/chat/LiveChat.jsx'
+
+const MATCH_SOCKET_CHANNELS = ['match', 'chat']
 
 function mergeCommentaryEntries(currentEntries, incomingEntries) {
   const entriesBySeq = new Map(currentEntries.map((entry) => [entry.seq, entry]))
@@ -29,6 +32,7 @@ export default function MatchPage() {
   const [scoreError, setScoreError] = useState('')
   const [commentaryError, setCommentaryError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  const chatHandlersRef = useRef(null)
   const latestSeq = balls.reduce((latest, ball) => Math.max(latest, ball.seq || 0), 0)
 
   useEffect(() => {
@@ -168,14 +172,28 @@ export default function MatchPage() {
   const handleSocketOpen = useCallback(() => {
     refreshMatch()
     refreshCommentary()
+    chatHandlersRef.current?.onOpen?.()
   }, [refreshCommentary, refreshMatch])
+
+  const handleChatMessage = useCallback((message) => {
+    chatHandlersRef.current?.onMessage?.(message)
+  }, [])
+
+  const registerChatSocketHandlers = useCallback((handlers) => {
+    chatHandlersRef.current = handlers
+    return () => {
+      if (chatHandlersRef.current === handlers) chatHandlersRef.current = null
+    }
+  }, [])
 
   const connectionStatus = useSocket({
     matchId: id,
     since: latestSeq,
     onBall: handleBall,
     onCommentary: handleCommentary,
+    onChatMessage: handleChatMessage,
     onOpen: handleSocketOpen,
+    channels: MATCH_SOCKET_CHANNELS,
     enabled: Boolean(match) && match.matchId === id && !loading,
   })
 
@@ -260,6 +278,13 @@ export default function MatchPage() {
               <BallByBall events={balls} />
               <Commentary entries={commentaryEntries} error={commentaryError} />
             </div>
+            <LiveChat
+              key={id}
+              matchId={id}
+              matchName={match.teams?.map((team) => team.name).join(' vs ') || 'Live match'}
+              connectionStatus={connectionStatus}
+              registerSocketHandlers={registerChatSocketHandlers}
+            />
           </div>
         ) : null}
       </div>

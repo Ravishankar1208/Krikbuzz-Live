@@ -1,9 +1,16 @@
 const WebSocket = require('ws')
+const cookieParser = require('cookie-parser')
+const jwt = require('jsonwebtoken')
+const mongoose = require('mongoose')
 const Ball = require('../models/Ball')
 const Commentary = require('../models/Commentary')
 const Match = require('../models/Match')
+const User = require('../models/User')
+const { COOKIE_NAME } = require('../utils/generateToken')
 
 const clientsByMatch = new Map()
+const publishedChatEvents = new Map()
+const MAX_PUBLISHED_CHAT_EVENTS = 10_000
 
 function createConnectionError(statusCode, message) {
   const error = new Error(message)
@@ -11,7 +18,59 @@ function createConnectionError(statusCode, message) {
   return error
 }
 
-async function validateMatchConnection(requestUrl) {
+function getCookieValue(cookieHeader, name) {
+  if (typeof cookieHeader !== 'string') return null
+  for (const part of cookieHeader.split(';')) {
+    const separator = part.indexOf('=')
+    if (separator < 0 || part.slice(0, separator).trim() !== name) continue
+    try {
+      return decodeURIComponent(part.slice(separator + 1).trim())
+    } catch (_error) {
+      return null
+    }
+  }
+  return null
+}
+
+function getSocketToken(cookieHeader, authorizationHeader) {
+  const signedCookie = getCookieValue(cookieHeader, COOKIE_NAME)
+  if (signedCookie && process.env.COOKIE_SECRET) {
+    const token = cookieParser.signedCookie(signedCookie, process.env.COOKIE_SECRET)
+    if (typeof token === 'string') return token
+  }
+  return typeof authorizationHeader === 'string' &&
+    authorizationHeader.startsWith('Bearer ')
+    ? authorizationHeader.slice(7)
+    : null
+}
+
+async function authenticateSocket(cookieHeader, authorizationHeader) {
+  const token = getSocketToken(cookieHeader, authorizationHeader)
+  if (!token || !process.env.JWT_SECRET) return null
+
+  let payload
+  try {
+    payload = jwt.verify(token, process.env.JWT_SECRET)
+  } catch (_error) {
+    return null
+  }
+  if (
+    typeof payload !== 'object' ||
+    typeof payload.sub !== 'string' ||
+    !mongoose.Types.ObjectId.isValid(payload.sub)
+  ) {
+    return null
+  }
+
+  const user = await User.findById(payload.sub)
+    .select('_id role isEmailVerified')
+    .lean()
+  return user && user.isEmailVerified
+    ? { userId: String(user._id), role: user.role }
+    : null
+}
+
+async function validateMatchConnection(requestUrl, headers = {}) {
   let url
   try {
     url = new URL(requestUrl, 'http://localhost')
@@ -49,12 +108,34 @@ async function validateMatchConnection(requestUrl) {
     }
   }
 
+  const channelValues = url.searchParams.getAll('channels')
+  if (channelValues.length > 1) {
+    throw createConnectionError(400, 'channels must be a comma-separated list.')
+  }
+  const channels = channelValues.length === 0
+    ? ['match']
+    : channelValues[0].split(',')
+  if (
+    channels.length === 0 ||
+    channels.some((channel) => !['match', 'chat'].includes(channel)) ||
+    new Set(channels).size !== channels.length
+  ) {
+    throw createConnectionError(400, 'channels must contain match and/or chat.')
+  }
+
   const matchExists = await Match.exists({ matchId: matchIds[0] })
   if (!matchExists) {
     throw createConnectionError(404, 'Match not found.')
   }
 
-  return { matchId: matchIds[0], since }
+  const userId = await authenticateSocket(headers.cookie, headers.authorization)
+  return {
+    matchId: matchIds[0],
+    since,
+    channels,
+    userId: userId?.userId || null,
+    userRole: userId?.role || null,
+  }
 }
 
 function removeClient(clientState) {
@@ -62,6 +143,8 @@ function removeClient(clientState) {
 
   clientState.active = false
   clientState.pending.clear()
+  clientState.pendingCommentary.clear()
+  clientState.pendingChat.clear()
 
   const clients = clientsByMatch.get(clientState.matchId)
   if (!clients) return
@@ -104,6 +187,15 @@ function sendEvent(clientState, event) {
 
 function sendCommentaryEvent(clientState, event) {
   return sendJson(clientState, event.json)
+}
+
+function createChatEvent(message, type) {
+  const source = typeof message.toObject === 'function' ? message.toObject() : message
+  return {
+    id: String(source._id),
+    createdAt: source.createdAt ? new Date(source.createdAt).getTime() : 0,
+    json: JSON.stringify({ type, message: source }),
+  }
 }
 
 function createScoreSnapshot(match) {
@@ -158,20 +250,22 @@ function createCommentaryEvent(commentary) {
 }
 
 async function replayBalls(clientState, since) {
-  const [balls, commentary] = await Promise.all([
-    Ball.find({
-      matchId: clientState.matchId,
-      seq: { $gt: since },
-    })
-      .sort({ seq: 1 })
-      .lean(),
-    Commentary.find({
-      matchId: clientState.matchId,
-      seq: { $gte: since },
-    })
-      .sort({ seq: 1 })
-      .lean(),
-  ])
+  const [balls, commentary] = clientState.channels.has('match')
+    ? await Promise.all([
+        Ball.find({
+          matchId: clientState.matchId,
+          seq: { $gt: since },
+        })
+          .sort({ seq: 1 })
+          .lean(),
+        Commentary.find({
+          matchId: clientState.matchId,
+          seq: { $gte: since },
+        })
+          .sort({ seq: 1 })
+          .lean(),
+      ])
+    : [[], []]
 
   if (!clientState.active) return
 
@@ -209,18 +303,36 @@ async function replayBalls(clientState, since) {
     sendCommentaryEvent(clientState, event)
   }
 
+  const chatEvents = Array.from(clientState.pendingChat.values())
+    .sort((left, right) => left.createdAt - right.createdAt)
+  for (const event of chatEvents) {
+    if (!clientState.active) return
+    sendJson(clientState, event.json)
+  }
+
   clientState.pending.clear()
   clientState.pendingCommentary.clear()
+  clientState.pendingChat.clear()
   clientState.replaying = false
 }
 
-function handleMatchConnection(socket, { matchId, since }) {
+function handleMatchConnection(socket, {
+  matchId,
+  since,
+  channels = ['match'],
+  userId = null,
+  userRole = null,
+}) {
   const clientState = {
     socket,
     matchId,
+    userId,
+    userRole,
+    channels: new Set(channels),
     lastSentSeq: since,
     pending: new Map(),
     pendingCommentary: new Map(),
+    pendingChat: new Map(),
     replaying: true,
     active: true,
   }
@@ -269,6 +381,7 @@ function publishBall(ball, match) {
   let recipientCount = 0
 
   for (const clientState of clients) {
+    if (!clientState.channels.has('match')) continue
     if (!clientState.active || event.seq <= clientState.lastSentSeq) continue
 
     if (clientState.replaying) {
@@ -301,6 +414,7 @@ function publishCommentary(commentary) {
   let recipientCount = 0
 
   for (const clientState of clients) {
+    if (!clientState.channels.has('match')) continue
     if (!clientState.active) continue
     if (clientState.replaying) {
       clientState.pendingCommentary.set(event.seq, event)
@@ -313,9 +427,51 @@ function publishCommentary(commentary) {
   return recipientCount
 }
 
+function publishChatMessage(message, type = 'chat.message') {
+  if (
+    !message ||
+    typeof message.matchId !== 'string' ||
+    !message.matchId ||
+    message.matchId.trim() !== message.matchId ||
+    !message._id ||
+    !['chat.message', 'chat.moderation'].includes(type)
+  ) {
+    throw new TypeError('Published chat message must include a matchId and message id.')
+  }
+
+  const event = createChatEvent(message, type)
+  const eventKey = `${event.id}:${type}:${event.createdAt}`
+  if (publishedChatEvents.has(eventKey)) return 0
+  publishedChatEvents.set(eventKey, true)
+  if (publishedChatEvents.size > MAX_PUBLISHED_CHAT_EVENTS) {
+    publishedChatEvents.delete(publishedChatEvents.keys().next().value)
+  }
+
+  const clients = clientsByMatch.get(message.matchId)
+  if (!clients) return 0
+
+  let recipientCount = 0
+  for (const clientState of clients) {
+    if (!clientState.active || !clientState.userId || !clientState.channels.has('chat')) continue
+    if (
+      message.moderationStatus === 'flagged' &&
+      clientState.userId !== String(message.userId) &&
+      clientState.userRole !== 'admin'
+    ) continue
+    if (clientState.replaying) {
+      clientState.pendingChat.set(event.id, event)
+      recipientCount += 1
+    } else if (sendJson(clientState, event.json)) {
+      recipientCount += 1
+    }
+  }
+  return recipientCount
+}
+
 module.exports = {
   handleMatchConnection,
   publishBall,
+  publishChatMessage,
   publishCommentary,
   validateMatchConnection,
 }

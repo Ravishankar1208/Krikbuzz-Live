@@ -5,7 +5,7 @@ const footerLinks = [
   { label: 'Matches', to: '/matches/demo' },
   { label: 'Predictions', to: '/predictions/overview' },
   { label: 'Leaderboard', to: '/leaderboard/overall' },
-  { label: 'Fan Chat', to: '/chat/general' },
+  { label: 'Fan Chat', to: '/chat/demo' },
   { label: 'Ask AI', to: '/ask/match' },
 ]
 

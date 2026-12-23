@@ -27,6 +27,10 @@ const userSchema = new mongoose.Schema({
   isEmailVerified: {
     type: Boolean,
     default: true
+  },
+  chatBlocked: {
+    type: Boolean,
+    default: false
   }
 }, {
   timestamps: true

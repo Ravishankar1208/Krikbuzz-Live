@@ -29,7 +29,7 @@ function configureWebSocketServer(server) {
   server.on('upgrade', (request, socket, head) => {
     void (async () => {
       try {
-        const connection = await validateMatchConnection(request.url)
+        const connection = await validateMatchConnection(request.url, request.headers)
         if (socket.destroyed) return
 
         websocketServer.handleUpgrade(request, socket, head, (client) => {

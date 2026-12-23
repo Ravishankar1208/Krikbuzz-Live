@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createMatchSocket } from '../services/socket.js'
 
+const DEFAULT_CHANNELS = ['match']
+
 function isValidScoreSnapshot(score, matchId, seq) {
   return Boolean(
     score &&
@@ -24,12 +26,15 @@ export default function useSocket({
   since = 0,
   onBall,
   onCommentary,
+  onChatMessage,
   onOpen,
   enabled = true,
+  channels = DEFAULT_CHANNELS,
 }) {
   const [status, setStatus] = useState('disconnected')
   const onBallRef = useRef(onBall)
   const onCommentaryRef = useRef(onCommentary)
+  const onChatMessageRef = useRef(onChatMessage)
   const onOpenRef = useRef(onOpen)
   const latestSeqRef = useRef(since)
   const matchIdRef = useRef(matchId)
@@ -43,6 +48,10 @@ export default function useSocket({
   }, [onCommentary])
 
   useEffect(() => {
+    onChatMessageRef.current = onChatMessage
+  }, [onChatMessage])
+
+  useEffect(() => {
     onOpenRef.current = onOpen
   }, [onOpen])
 
@@ -54,6 +63,8 @@ export default function useSocket({
       latestSeqRef.current = Math.max(latestSeqRef.current, since)
     }
   }, [matchId, since])
+
+  const channelKey = channels.join(',')
 
   useEffect(() => {
     if (!enabled || !matchId) {
@@ -71,13 +82,14 @@ export default function useSocket({
       if (disposed) return
 
       setStatus(hasConnected ? 'reconnecting' : 'connecting')
-      socket = createMatchSocket(matchId, latestSeqRef.current)
+      socket = createMatchSocket(matchId, latestSeqRef.current, channels)
 
       socket.onopen = () => {
+        const reconnected = hasConnected
         hasConnected = true
         retryAttempt = 0
         setStatus('connected')
-        onOpenRef.current?.()
+        onOpenRef.current?.({ reconnected })
       }
 
       socket.onmessage = (event) => {
@@ -85,6 +97,13 @@ export default function useSocket({
         try {
           message = JSON.parse(event.data)
         } catch (_error) {
+          return
+        }
+
+        if (message.type === 'chat.message' || message.type === 'chat.moderation') {
+          if (message.message?.matchId === matchId) {
+            onChatMessageRef.current?.(message.message)
+          }
           return
         }
 
@@ -133,7 +152,7 @@ export default function useSocket({
         socket.close()
       }
     }
-  }, [enabled, matchId])
+  }, [enabled, matchId, channelKey])
 
   return status
 }

@@ -6,6 +6,7 @@ const helmet = require('helmet')
 const authRoutes = require('./routes/authRoutes')
 const matchRoutes = require('./routes/matchRoutes')
 const predictionRoutes = require('./routes/predictionRoutes')
+const chatRoutes = require('./routes/chatRoutes')
 const errorMiddleware = require('./middleware/errorMiddleware')
 
 const app = express()
@@ -25,6 +26,7 @@ app.get('/api/health', (req, res) => {
 app.use('/api/auth', authRoutes)
 app.use('/api/matches', matchRoutes)
 app.use('/api/predictions', predictionRoutes)
+app.use('/api/chat', chatRoutes)
 app.use(errorMiddleware)
 
 module.exports = app
