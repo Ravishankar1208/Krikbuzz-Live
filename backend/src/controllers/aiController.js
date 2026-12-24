@@ -1,5 +1,6 @@
 const Match = require('../models/Match')
 const Ball = require('../models/Ball')
+const Commentary = require('../models/Commentary')
 const aiService = require('../services/aiService')
 
 const BOWLER_CREDITED_WICKETS = new Set(['bowled', 'caught', 'lbw', 'stumped', 'hitWicket'])
@@ -25,12 +26,16 @@ function formatOvers(legalBalls) {
 
 async function buildVerifiedMatchData(matchId) {
   const match = await Match.findOne({ matchId })
-    .select('matchId teams status currentInnings currentScore legalBalls wickets overs currentRunRate currentTarget oversPerInnings inningsScores winner result cycleNumber currentBatsman nonStriker currentBowler')
+    .select('matchId provider providerFixtureId providerName tournament seriesName format startingAt venue teams status currentInnings currentScore legalBalls wickets overs currentRunRate currentTarget oversPerInnings inningsScores winner result cycleNumber currentBatsman nonStriker currentBowler')
     .lean()
   if (!match) return null
 
   const ballFilter = { matchId, cycleNumber: match.cycleNumber || 1 }
   const balls = await Ball.find(ballFilter).sort({ seq: 1 }).lean()
+  const commentary = await Commentary.find({ matchId })
+    .sort({ seq: 1 })
+    .select('seq innings overNumber ballNumber status text source')
+    .lean()
 
   const batterRuns = new Map()
   const bowlerWickets = new Map()
@@ -90,6 +95,10 @@ async function buildVerifiedMatchData(matchId) {
 
   return {
     matchId,
+    matchName: (match.teams || []).map((team) => team.name).filter(Boolean).join(' vs ') || matchId,
+    provider: match.provider || null,
+    tournament: match.tournament || match.seriesName || null,
+    venue: match.venue || null,
     teams: (match.teams || []).map(({ name, shortName }) => ({ name, shortName })),
     status: match.status,
     winner: match.winner || null,
@@ -133,6 +142,15 @@ async function buildVerifiedMatchData(matchId) {
       bowler: balls.at(-1).bowler || null,
       wicket: balls.at(-1).wicket,
     } : null,
+    commentary: commentary.map((entry) => ({
+      seq: entry.seq,
+      innings: entry.innings,
+      overNumber: entry.overNumber,
+      ballNumber: entry.ballNumber,
+      status: entry.status,
+      text: entry.status === 'ready' ? entry.text : null,
+      source: entry.source || null,
+    })),
   }
 }
 
@@ -254,11 +272,22 @@ function answerFromVerifiedData(question, data) {
 }
 
 function containsOnlyVerifiedClaims(answer, verifiedAnswer, data) {
+  const numberWords = [
+    'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+  ]
   const expectedNumbers = new Set(verifiedAnswer.match(/\d+(?:\.\d+)?/g) || [])
+  for (const numberWord of numberWords) {
+    if (new RegExp(`\\b${numberWord}\\b`, 'i').test(verifiedAnswer)) {
+      expectedNumbers.add(String(numberWords.indexOf(numberWord)))
+    }
+  }
   const answerNumbers = answer.match(/\d+(?:\.\d+)?/g) || []
+  const answerWordNumbers = answer.toLowerCase().match(/\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b/g) || []
+  for (const numberWord of answerWordNumbers) {
+    answerNumbers.push(String(numberWords.indexOf(numberWord)))
+  }
   if (
-    answerNumbers.some((number) => !expectedNumbers.has(number)) ||
-    [...expectedNumbers].some((number) => !answerNumbers.includes(number))
+    answerNumbers.some((number) => !expectedNumbers.has(number))
   ) return false
 
   const knownNames = [
@@ -282,7 +311,8 @@ function containsOnlyVerifiedClaims(answer, verifiedAnswer, data) {
   const commonCapitalizedWords = new Set([
     'a', 'an', 'and', 'at', 'current', 'first', 'innings', 'match', 'no',
     'not', 'over', 'previous', 'required', 'runs', 'score', 'second', 'the',
-    'there', 'this', 'total', 'wickets', 'with',
+    'there', 'this', 'total', 'wickets', 'with', 'in', 'currently', 'stands',
+    'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
   ])
   for (const match of answer.matchAll(/\b[A-Z][A-Za-z'-]*\b/g)) {
     const word = match[0].toLowerCase()
@@ -302,6 +332,7 @@ async function askMatch(req, res, next) {
   try {
     const data = await buildVerifiedMatchData(req.params.id)
     if (!data) return res.status(404).json({ success: false, message: 'Match not found.' })
+    console.log(`[AI] Ask Match matchId=${data.matchId}`)
 
     const question = req.body.question.trim()
     const verifiedAnswer = answerFromVerifiedData(question, data)
@@ -310,9 +341,15 @@ async function askMatch(req, res, next) {
         success: true,
         answer: verifiedAnswer,
         source: 'verified-data',
+        matchId: data.matchId,
+        matchName: data.matchName,
+        aiStatus: aiService.getDiagnosticStatus().configured ? 'provider-not-used' : 'unconfigured',
       })
     }
 
+    let providerStatus = aiService.getDiagnosticStatus().configured
+      ? 'provider-configured'
+      : 'unconfigured'
     try {
       const generatedAnswer = await aiService.generateAskMatchAnswer(
         question,
@@ -324,17 +361,25 @@ async function askMatch(req, res, next) {
           success: true,
           answer: generatedAnswer,
           source: 'ai',
+          matchId: data.matchId,
+          matchName: data.matchName,
+          aiStatus: 'provider-response',
         })
       }
-      console.error('[AI] Ask Match response failed verified-facts validation')
+      console.error(`[AI] Ask Match response failed verified-facts validation matchId=${data.matchId}`)
+      providerStatus = 'provider-response-unusable'
     } catch (error) {
-      console.error(`[AI] Ask Match provider failure: ${error.name || 'Error'}`)
+      providerStatus = error.code || 'provider-error'
+      console.error(`[AI] Ask Match provider failure matchId=${data.matchId} error=${error.name || 'Error'}`)
     }
 
     return res.status(200).json({
       success: true,
       answer: verifiedAnswer,
       source: 'fallback',
+      matchId: data.matchId,
+      matchName: data.matchName,
+      aiStatus: providerStatus,
     })
   } catch (error) {
     return next(error)

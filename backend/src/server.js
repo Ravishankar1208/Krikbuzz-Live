@@ -10,9 +10,11 @@ const { startDemoSimulator, stopDemoSimulator } = require('./services/demoSimula
 const { startSportmonksSync, stopSportmonksSync } = require('./services/sportmonksSyncService')
 const { recoverCompletedPredictions } = require('./services/predictionService')
 const { verifyEmailConfiguration } = require('./services/emailService')
+const { getServerListenErrorMessage } = require('./utils/serverListenError')
 
 const port = process.env.PORT || 5000
 const server = http.createServer(app)
+let serverStarted = false
 configureWebSocketServer(server)
 
 function logSmtpVerificationFailure(error) {
@@ -79,6 +81,8 @@ function logStartupFailure(error) {
 }
 
 async function startServer() {
+  if (serverStarted) return
+  serverStarted = true
   validateStartupConfig()
   await connectDB()
   const predictionRecovery = await recoverCompletedPredictions()
@@ -88,38 +92,46 @@ async function startServer() {
   if (predictionRecovery.unavailable > 0) {
     console.log(`[Predictions] finalized ${predictionRecovery.unavailable} unavailable predictions`)
   }
-  const matchDataMode = String(process.env.MATCH_DATA_MODE || 'demo').trim().toLowerCase()
-  if (matchDataMode === 'real') {
-    if (!process.env.SPORTMONKS_API_TOKEN) {
-      throw new Error('MATCH_DATA_MODE=real requires SPORTMONKS_API_TOKEN')
+  server.once('error', (error) => {
+    console.error(getServerListenErrorMessage(error))
+    process.exitCode = 1
+    if (error.code === 'EADDRINUSE') {
+      process.exit(1)
     }
-    try {
-      await startSportmonksSync()
-    } catch (error) {
-      console.error(
-        `[Sportmonks] initial sync unavailable: ${error.message || 'Provider unavailable'}`
-      )
-    }
-    await startDemoSimulator()
-  } else if (matchDataMode === 'demo') {
-    await startDemoSimulator()
-  } else {
-    throw new Error('MATCH_DATA_MODE must be either "demo" or "real"')
-  }
-
-  if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
-    try {
-      await verifyEmailConfiguration()
-      console.log('Gmail SMTP configuration verified')
-    } catch (error) {
-      logSmtpVerificationFailure(error)
-    }
-  } else {
-    console.warn('Gmail SMTP is not configured; email OTP signup is unavailable')
-  }
-
-  server.listen(port, () => {
+  })
+  server.listen(port, async () => {
     console.log(`Krikbuzz Live API listening on port ${port}`)
+
+    const matchDataMode = String(process.env.MATCH_DATA_MODE || 'demo').trim().toLowerCase()
+    if (matchDataMode === 'real') {
+      if (!process.env.SPORTMONKS_API_TOKEN) {
+        console.error('MATCH_DATA_MODE=real requires SPORTMONKS_API_TOKEN')
+      } else {
+        try {
+          await startSportmonksSync()
+        } catch (error) {
+          console.error(
+            `[Sportmonks] initial sync unavailable: ${error.message || 'Provider unavailable'}`
+          )
+        }
+      }
+      await startDemoSimulator()
+    } else if (matchDataMode === 'demo') {
+      await startDemoSimulator()
+    } else {
+      console.error('MATCH_DATA_MODE must be either "demo" or "real"')
+    }
+
+    if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
+      try {
+        await verifyEmailConfiguration()
+        console.log('Gmail SMTP configuration verified')
+      } catch (error) {
+        logSmtpVerificationFailure(error)
+      }
+    } else {
+      console.warn('Gmail SMTP is not configured; email OTP signup is unavailable')
+    }
   })
 }
 

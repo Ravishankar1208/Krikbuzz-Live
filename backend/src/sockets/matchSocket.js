@@ -238,6 +238,8 @@ function createScoreSnapshot(match) {
     'currentRunRate',
     'currentTarget',
     'oversPerInnings',
+    'battingTeamIndex',
+    'bowlingTeamIndex',
     'currentBatsman',
     'nonStriker',
     'currentBowler',
@@ -433,21 +435,12 @@ function publishMatchUpdate(match) {
 
   const clients = clientsByMatch.get(match.matchId)
   if (!clients) return 0
+  const score = createScoreSnapshot(match)
   const json = JSON.stringify({
     type: 'match.update',
     matchId: match.matchId,
     seq: match.lastBallSeq || 0,
-    score: {
-      matchId: match.matchId,
-      lastBallSeq: match.lastBallSeq || 0,
-      status: match.status,
-      currentInnings: match.currentInnings,
-      currentScore: match.currentScore,
-      legalBalls: match.legalBalls,
-      wickets: match.wickets,
-      overs: match.overs,
-      currentRunRate: match.currentRunRate,
-    },
+    score,
   })
   let recipientCount = 0
   for (const clientState of clients) {

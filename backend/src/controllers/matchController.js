@@ -99,6 +99,25 @@ async function listMatches(_req, res, next) {
     if (['live', 'upcoming', 'completed', 'postponed', 'cancelled'].includes(status)) {
       filter.status = status
     }
+    if (status === 'live' && String(process.env.MATCH_DATA_MODE || 'demo').toLowerCase() === 'real') {
+      filter.provider = 'sportmonks'
+      delete filter.$or
+    }
+    if (status === 'upcoming') {
+      filter.provider = 'sportmonks'
+    }
+    if (status === 'completed') {
+      filter.provider = 'sportmonks'
+      const recentDays = Math.min(
+        365,
+        Math.max(30, Number.parseInt(process.env.SPORTMONKS_RECENT_DAYS, 10) || 90)
+      )
+      const cutoff = new Date(Date.now() - recentDays * 24 * 60 * 60 * 1000)
+      filter.startingAt = {
+        ...(filter.startingAt || {}),
+        $gte: cutoff,
+      }
+    }
 
     const team = typeof _req.query.team === 'string' ? _req.query.team.trim() : ''
     const tournament = typeof _req.query.tournament === 'string'
@@ -169,7 +188,7 @@ async function listMatches(_req, res, next) {
       const date = new Date(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+05:30`)
       return Number.isNaN(date.getTime()) ? null : date
     }
-    if (date) {
+    if (date && status !== 'live') {
       const from = parseDateBoundary(date, false)
       const to = parseDateBoundary(date, true)
       if (from && to) {
@@ -183,7 +202,7 @@ async function listMatches(_req, res, next) {
           },
         ]
       }
-    } else if (dateFrom || dateTo) {
+    } else if (status !== 'live' && (dateFrom || dateTo)) {
       const dateFilter = {}
       const from = dateFrom ? parseDateBoundary(dateFrom, false) : null
       const to = dateTo ? parseDateBoundary(dateTo, true) : null
@@ -205,14 +224,26 @@ async function listMatches(_req, res, next) {
     let sort = { startingAt: 1, _id: 1 }
     if (status === 'live') sort = { startingAt: -1, _id: -1 }
     if (status === 'upcoming') sort = { startingAt: 1, _id: 1 }
-    if (status === 'completed') sort = { completedAt: -1, startingAt: -1, _id: -1 }
+    if (status === 'completed') sort = { startingAt: -1, completedAt: -1, _id: -1 }
 
     let query = Match.find(filter)
-      .select('matchId provider providerFixtureId providerName tournament seriesName format startingAt venue teams status currentInnings currentScore legalBalls wickets overs currentRunRate currentTarget oversPerInnings currentBatsman nonStriker currentBowler lastBallSeq inningsScores winner result completedAt createdAt updatedAt -_id')
+      .select('matchId provider providerFixtureId providerName tournament seriesName format startingAt venue teams status currentInnings currentScore legalBalls wickets overs currentRunRate currentTarget oversPerInnings battingTeamIndex bowlingTeamIndex currentBatsman nonStriker currentBowler lastBallSeq inningsScores winner result completedAt createdAt updatedAt -_id')
     if (typeof query.sort === 'function') query = query.sort(sort)
     if (typeof query.skip === 'function') query = query.skip((page - 1) * limit)
     if (typeof query.limit === 'function') query = query.limit(limit)
-    const matches = await query.lean()
+    let matches = await query.lean()
+
+    if (
+      status === 'live' &&
+      String(process.env.MATCH_DATA_MODE || 'demo').toLowerCase() === 'real' &&
+      matches.length === 0
+    ) {
+      let demoQuery = Match.find({ matchId: 'demo', status: 'live' })
+        .select('matchId provider providerFixtureId providerName tournament seriesName format startingAt venue teams status currentInnings currentScore legalBalls wickets overs currentRunRate currentTarget oversPerInnings battingTeamIndex bowlingTeamIndex currentBatsman nonStriker currentBowler lastBallSeq inningsScores winner result completedAt createdAt updatedAt -_id')
+      if (typeof demoQuery.sort === 'function') demoQuery = demoQuery.sort({ startingAt: -1, _id: -1 })
+      if (typeof demoQuery.limit === 'function') demoQuery = demoQuery.limit(limit)
+      matches = await demoQuery.lean()
+    }
 
     return res.status(200).json({
       success: true,
@@ -236,6 +267,8 @@ async function listMatches(_req, res, next) {
         currentRunRate: match.currentRunRate ?? 0,
         currentTarget: match.currentTarget ?? null,
         oversPerInnings: match.oversPerInnings ?? 20,
+        battingTeamIndex: match.battingTeamIndex ?? null,
+        bowlingTeamIndex: match.bowlingTeamIndex ?? null,
         currentBatsman: match.currentBatsman ?? null,
         nonStriker: match.nonStriker ?? null,
         currentBowler: match.currentBowler ?? null,
@@ -270,7 +303,7 @@ async function getMatch(req, res, next) {
         }
       : { matchId: req.params.id }
     const match = await Match.findOne(filter)
-      .select('matchId provider providerFixtureId providerName tournament seriesName format startingAt venue teams status currentInnings currentScore legalBalls wickets overs currentRunRate currentTarget oversPerInnings currentBatsman nonStriker currentBowler lastBallSeq inningsScores winner result completedAt createdAt updatedAt -_id')
+      .select('matchId provider providerFixtureId providerName tournament seriesName format startingAt venue teams status currentInnings currentScore legalBalls wickets overs currentRunRate currentTarget oversPerInnings battingTeamIndex bowlingTeamIndex currentBatsman nonStriker currentBowler lastBallSeq inningsScores winner result completedAt createdAt updatedAt -_id')
       .lean()
 
     if (!match) {

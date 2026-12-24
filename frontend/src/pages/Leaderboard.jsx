@@ -100,7 +100,10 @@ export default function Leaderboard() {
       matches.length === 0
     ) return
 
-    const defaultMatch = matches.find((match) => match.status === 'live') || matches[0]
+    const defaultMatch =
+      matches.find((match) => match.status === 'live' && match.provider === 'sportmonks') ||
+      matches.find((match) => match.status === 'live') ||
+      matches[0]
     if (defaultMatch?.matchId) {
       setSelectedMatchId(defaultMatch.matchId)
       navigate(`/leaderboard/${encodeURIComponent(defaultMatch.matchId)}`)
@@ -182,7 +185,10 @@ export default function Leaderboard() {
   function openMatchView() {
     setView('match')
     if (matches.length > 0) {
-      const defaultMatch = matches.find((match) => match.status === 'live') || matches[0]
+      const defaultMatch =
+        matches.find((match) => match.status === 'live' && match.provider === 'sportmonks') ||
+        matches.find((match) => match.status === 'live') ||
+        matches[0]
       if (defaultMatch?.matchId) {
         navigate(`/leaderboard/${encodeURIComponent(defaultMatch.matchId)}`)
       }

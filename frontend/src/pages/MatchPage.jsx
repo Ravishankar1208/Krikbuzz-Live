@@ -152,6 +152,38 @@ export default function MatchPage() {
       })
   }, [id])
 
+  const refreshBalls = useCallback((since = 0) => {
+    api.get(`/matches/${encodeURIComponent(id)}/balls`, {
+      params: { since },
+    })
+      .then(({ data }) => {
+        const incomingBalls = Array.isArray(data.balls) ? data.balls : []
+        if (incomingBalls.length === 0) return
+        setBalls((currentBalls) => {
+          const ballsBySeq = new Map(currentBalls.map((ball) => [ball.seq, ball]))
+          incomingBalls.forEach((ball) => ballsBySeq.set(ball.seq, ball))
+          return [...ballsBySeq.values()].sort((left, right) => left.seq - right.seq)
+        })
+        setScoreError('')
+      })
+      .catch((requestError) => {
+        setScoreError(
+          requestError.response?.data?.message ||
+          'New delivery updates could not be loaded.'
+        )
+      })
+  }, [id])
+
+  useEffect(() => {
+    if (match?.status !== 'live') return undefined
+    const interval = window.setInterval(() => {
+      refreshMatch()
+      refreshBalls(latestSeq)
+      refreshCommentary()
+    }, 5000)
+    return () => window.clearInterval(interval)
+  }, [match?.status, latestSeq, refreshMatch, refreshBalls, refreshCommentary])
+
   const handleBall = useCallback((ball, scoreSnapshot) => {
     setBalls((currentBalls) => {
       if (currentBalls.some((currentBall) => currentBall.seq === ball.seq)) {

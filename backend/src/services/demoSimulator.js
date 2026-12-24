@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto')
 const { isDeepStrictEqual } = require('node:util')
 const Ball = require('../models/Ball')
+const Commentary = require('../models/Commentary')
 const Match = require('../models/Match')
 const { publishBall } = require('../sockets/matchSocket')
 const { applyDelivery, getDeliveryPosition } = require('./scoreService')
@@ -8,8 +9,9 @@ const { backfillMatchCommentary, scheduleCommentaryGeneration } = require('./com
 const { schedulePredictionProcessing } = require('./predictionService')
 
 const MATCH_ID = 'demo'
-const DEMO_OVERS_PER_INNINGS = 2
-const DELIVERY_INTERVAL_MS = 2500
+const DEMO_OVERS_PER_INNINGS = 20
+const DELIVERY_INTERVAL_MS = 1000
+const COMPLETED_RESULT_GRACE_MS = 15000
 const SIMULATOR_LEASE_MS = 10000
 const SIMULATOR_RETRY_MS = 5000
 const SIMULATOR_OWNER_ID = randomUUID()
@@ -47,6 +49,7 @@ let simulatorRunning = false
 let simulatorLeaseHeld = false
 let simulatorTimer = null
 let simulatorRetryTimer = null
+let demoResetTimer = null
 
 function createDemoDelivery(random = Math.random) {
   const roll = random() * 100
@@ -317,73 +320,7 @@ async function renewSimulatorLease() {
 }
 
 async function archiveCompletedCycle(match, matchState, cycleNumber, finalBallSeq) {
-  if (Match.db.readyState !== 1) return null
-  const inningsScores = matchState.inningsScores || []
-  const first = inningsScores.find((score) => score.innings === 1)
-  const second = inningsScores.find((score) => score.innings === 2)
-  let winner = null
-  let result = 'Match completed'
-  if (first && second) {
-    if (second.runs > first.runs) {
-      winner = match.teams[1].name
-      result = `${winner} won by ${10 - second.wickets} wickets`
-    } else if (second.runs < first.runs) {
-      winner = match.teams[0].name
-      result = `${winner} won by ${first.runs - second.runs} runs`
-    } else {
-      result = 'Match tied'
-    }
-  }
-
-  const archiveMatchId = `demo-cycle-${cycleNumber}-${randomUUID().slice(0, 8)}`
-  const archived = await Match.create({
-    matchId: archiveMatchId,
-    cycleNumber,
-    cycleStartSeq: 1,
-    teams: match.teams,
-    status: 'completed',
-    ...matchState,
-    oversPerInnings: DEMO_OVERS_PER_INNINGS,
-    winner,
-    result,
-    completedAt: new Date(),
-  })
-
-  const cycleBalls = await Ball.find({
-    matchId: MATCH_ID,
-    cycleNumber,
-  }).sort({ seq: 1 }).lean()
-
-  if (cycleBalls.length === 0) {
-    cycleBalls.push(savedBallPlaceholderForFallback(match, finalBallSeq))
-  }
-
-  for (let index = 0; index < cycleBalls.length; index += 1) {
-    const source = cycleBalls[index]
-    const copy = { ...source }
-    delete copy._id
-    delete copy.__v
-    delete copy.createdAt
-    delete copy.updatedAt
-    await Ball.create({
-      ...copy,
-      match: archived._id,
-      matchId: archiveMatchId,
-      seq: index + 1,
-      cycleNumber: 1,
-    })
-  }
-
-  return archived
-}
-
-function savedBallPlaceholderForFallback(match, finalBallSeq) {
-  return {
-    match: match._id,
-    matchId: MATCH_ID,
-    cycleNumber: match.cycleNumber || 1,
-    seq: finalBallSeq,
-  }
+  return null
 }
 
 async function releaseSimulatorLease() {
@@ -394,6 +331,85 @@ async function releaseSimulatorLease() {
     { matchId: MATCH_ID, simulatorLeaseId: SIMULATOR_OWNER_ID },
     { $set: { simulatorLeaseId: null, simulatorLeaseUntil: null } }
   )
+}
+
+async function cleanupLegacyDemoArchives() {
+  if (Match.db.readyState !== 1) return
+  const archivedMatches = await Match.find({ matchId: /^demo-cycle-/ })
+    .select('matchId')
+    .lean()
+  if (archivedMatches.length === 0) return
+  const archivedIds = archivedMatches.map((match) => match.matchId)
+  await Ball.deleteMany({ matchId: { $in: archivedIds } })
+  await Commentary.deleteMany({ matchId: { $in: archivedIds } })
+  await Match.deleteMany({ matchId: { $in: archivedIds } })
+  console.log(`[Demo cleanup] removed ${archivedMatches.length} legacy demo archive matches`)
+}
+
+async function resetDemoMatchForNextCycle(completedMatch) {
+  if (!completedMatch) return false
+  const current = await Match.findOne({ matchId: MATCH_ID }).lean()
+  if (!current || current.status !== 'completed') return false
+
+  await Promise.all([
+    Ball.deleteMany({ matchId: MATCH_ID }),
+    Commentary.deleteMany({ matchId: MATCH_ID }),
+  ])
+
+  const nextCycle = (current.cycleNumber || 1) + 1
+  const nextSequence = current.lastBallSeq || 0
+  const nextState = activeCycleState(
+    current,
+    [],
+    nextCycle,
+    nextSequence + 1
+  )
+  const reset = await Match.findOneAndUpdate(
+    { matchId: MATCH_ID, status: 'completed' },
+    {
+      $set: {
+        ...nextState,
+        status: 'live',
+        winner: null,
+        result: null,
+        completedAt: null,
+        lastBallSeq: nextSequence,
+      },
+      $unset: {
+        simulatorLeaseId: 1,
+        simulatorLeaseUntil: 1,
+      },
+    },
+    { runValidators: true, returnDocument: 'after' }
+  )
+  if (!reset) return false
+  console.log(`[Demo cleanup] reset demo match for cycle ${nextCycle}`)
+  return true
+}
+
+async function cleanupCompletedDemoData(completedMatch) {
+  if (!completedMatch || completedMatch.matchId !== MATCH_ID) return false
+  const current = await Match.findOne({ matchId: MATCH_ID }).lean()
+  if (!current || current.status !== 'completed') return false
+  return resetDemoMatchForNextCycle(current)
+}
+
+function scheduleCompletedDemoReset(completedMatch) {
+  if (demoResetTimer) return
+  demoResetTimer = setTimeout(() => {
+    demoResetTimer = null
+    void (async () => {
+      try {
+        await cleanupCompletedDemoData(completedMatch)
+        await releaseSimulatorLease()
+        await startDemoSimulator()
+      } catch (error) {
+        console.error(`[Demo cleanup] reset failed: ${error.name || 'Error'} code=${error.code || ''}`)
+        scheduleSimulatorRetry()
+      }
+    })()
+  }, COMPLETED_RESULT_GRACE_MS)
+  demoResetTimer.unref?.()
 }
 
 function scheduleSimulatorRetry() {
@@ -408,33 +424,30 @@ function scheduleSimulatorRetry() {
   }, SIMULATOR_RETRY_MS)
 }
 
+function logMongoDeliveryError(error) {
+  const mongoError = error.originalError || error
+  const diagnostics = {
+    name: mongoError.name || error.name || 'MongoError',
+    code: mongoError.code || error.code || null,
+    codeName: mongoError.codeName || error.codeName || null,
+    keyFields: mongoError.keyPattern ? Object.keys(mongoError.keyPattern) : null,
+    validationFields: mongoError.errors ? Object.keys(mongoError.errors) : null,
+  }
+  console.error(`[Demo simulator] delivery MongoDB failure: ${JSON.stringify(diagnostics)}`)
+}
+
 async function runDemoDelivery(random = Math.random, leaseOwner = null) {
   const match = await Match.findOne({ matchId: MATCH_ID })
   if (!match) return false
   if (match.status !== 'live') {
-    const updateResult = await Match.updateOne(
-      { matchId: MATCH_ID, ...(leaseOwner ? { simulatorLeaseId: leaseOwner } : {}) },
-      {
-        $set: activeCycleState(
-          match,
-          match.inningsScores,
-          (match.cycleNumber || 1) + 1,
-          (match.lastBallSeq || 0) + 1
-        ),
-      },
-      { runValidators: true }
-    )
-    if (updateResult.matchedCount !== 1) {
-      throw new Error('Demo match could not be reactivated.')
-    }
-    return true
+    return false
   }
 
   const latestBall = await Ball.findOne({ matchId: MATCH_ID })
     .sort({ seq: -1 })
     .select('seq')
     .lean()
-  const sequence = Math.max(match.lastBallSeq || 0, latestBall ? latestBall.seq : 0) + 1
+  let sequence = Math.max(match.lastBallSeq || 0, latestBall ? latestBall.seq : 0) + 1
   const position = getDeliveryPosition(match.legalBalls || 0)
   const batter = match.currentBatsman || match.teams[0].players[0]
   const bowlingTeamIndex = ((match.currentInnings || 1) - 1) % 2 === 0 ? 1 : 0
@@ -458,17 +471,53 @@ async function runDemoDelivery(random = Math.random, leaseOwner = null) {
     ...result.ball,
   })
 
-  const savedBall = await ball.save()
+  let savedBall
+  try {
+    savedBall = await ball.save()
+  } catch (error) {
+    if (error?.code !== 11000) throw error
+    for (let attempt = 0; attempt < 3 && !savedBall; attempt += 1) {
+      const nextLatestBall = await Ball.findOne({ matchId: MATCH_ID })
+        .sort({ seq: -1 })
+        .select('seq')
+        .lean()
+      sequence = Math.max(match.lastBallSeq || 0, nextLatestBall ? nextLatestBall.seq : 0) + 1
+      ball.seq = sequence
+      try {
+        savedBall = await ball.save()
+      } catch (retryError) {
+        if (retryError?.code !== 11000) throw retryError
+      }
+    }
+    if (!savedBall) {
+      error.codeName = error.codeName || 'DuplicateKey'
+      error.keyPattern = error.keyPattern || { matchId: 1, seq: 1 }
+      throw error
+    }
+  }
   let updatedMatch
 
   if (matchState.status === 'completed') {
-    await archiveCompletedCycle(match, matchState, match.cycleNumber || 1, sequence)
-    matchState = activeCycleState(
-      { ...match.toObject(), ...matchState },
-      matchState.inningsScores,
-      (match.cycleNumber || 1) + 1,
-      sequence + 1
-    )
+    const inningsScores = matchState.inningsScores || []
+    const first = inningsScores.find((score) => score.innings === 1)
+    const second = inningsScores.find((score) => score.innings === 2)
+    let winner = null
+    let result = 'Match completed'
+    if (first && second) {
+      if (second.runs > first.runs) {
+        winner = match.teams[1].name
+        result = `${winner} won by ${10 - second.wickets} wicket${10 - second.wickets === 1 ? '' : 's'}`
+      } else if (second.runs < first.runs) {
+        winner = match.teams[0].name
+        const margin = first.runs - second.runs
+        result = `${winner} won by ${margin} run${margin === 1 ? '' : 's'}`
+      } else {
+        result = 'Match tied'
+      }
+    }
+    matchState.winner = winner
+    matchState.result = result
+    matchState.completedAt = new Date()
   }
 
   try {
@@ -485,11 +534,24 @@ async function runDemoDelivery(random = Math.random, leaseOwner = null) {
     }
   } catch (error) {
     error.ballPersisted = true
+    try {
+      await Ball.deleteOne({ _id: savedBall._id })
+    } catch (rollbackError) {
+      error.matchUpdateRollbackError = {
+        name: rollbackError.name,
+        code: rollbackError.code,
+        codeName: rollbackError.codeName,
+        message: rollbackError.message,
+      }
+    }
     throw error
   }
 
   publishBall(savedBall, updatedMatch)
   scheduleCommentaryGeneration(savedBall)
+  if (updatedMatch.status === 'completed') {
+    scheduleCompletedDemoReset(updatedMatch)
+  }
   schedulePredictionProcessing(savedBall, {
     inningsEnded: (
       result.match.currentInnings !== (match.currentInnings || 1) ||
@@ -515,8 +577,12 @@ async function runSimulatorLoop() {
     }
     shouldContinue = await runDemoDelivery(Math.random, SIMULATOR_OWNER_ID)
   } catch (error) {
-    console.error(`[Demo simulator] delivery failed: ${error.name || 'Error'}`)
-    shouldContinue = !error.ballPersisted
+    if (error?.code != null || error?.name?.includes('Mongo') || error?.errors) {
+      logMongoDeliveryError(error)
+    } else {
+      console.error(`[Demo simulator] delivery failed: ${error.name || 'Error'}`)
+    }
+    shouldContinue = true
   } finally {
     simulatorRunning = false
   }
@@ -529,7 +595,12 @@ async function runSimulatorLoop() {
     } catch (error) {
       console.error(`[Demo simulator] lease release failed: ${error.name || 'Error'}`)
     }
-    scheduleSimulatorRetry()
+    const completedMatch = await Match.findOne({ matchId: MATCH_ID })
+      .select('status')
+      .lean()
+    if (completedMatch?.status !== 'completed') {
+      scheduleSimulatorRetry()
+    }
     return
   }
 
@@ -543,6 +614,7 @@ async function startDemoSimulator() {
   simulatorStarting = true
   try {
     await findOrCreateDemoMatch()
+    await cleanupLegacyDemoArchives()
     simulatorLeaseHeld = await acquireSimulatorLease()
     if (!simulatorLeaseHeld) {
       return
@@ -554,6 +626,10 @@ async function startDemoSimulator() {
     if (simulatorRetryTimer) {
       clearTimeout(simulatorRetryTimer)
       simulatorRetryTimer = null
+    }
+    if (demoResetTimer) {
+      clearTimeout(demoResetTimer)
+      demoResetTimer = null
     }
     simulatorStarted = true
     void runSimulatorLoop()
@@ -590,6 +666,10 @@ async function stopDemoSimulator() {
 
 module.exports = {
   DELIVERY_INTERVAL_MS,
+  COMPLETED_RESULT_GRACE_MS,
+  DEMO_OVERS_PER_INNINGS,
+  cleanupCompletedDemoData,
+  cleanupLegacyDemoArchives,
   createDemoDelivery,
   ensureDemoMatch,
   outcomeWeights,

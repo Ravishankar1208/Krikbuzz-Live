@@ -16,6 +16,8 @@ const { COOKIE_NAME } = require('../src/utils/generateToken')
 
 const originalJwtSecret = process.env.JWT_SECRET
 const originalCookieSecret = process.env.COOKIE_SECRET
+const originalAiApiKey = process.env.AI_API_KEY
+delete process.env.AI_API_KEY
 process.env.JWT_SECRET = 'chat-test-secret-that-is-at-least-thirty-two-characters'
 process.env.COOKIE_SECRET = 'chat-cookie-secret-that-is-at-least-thirty-two-characters'
 test.after(() => {
@@ -23,6 +25,8 @@ test.after(() => {
   else process.env.JWT_SECRET = originalJwtSecret
   if (originalCookieSecret === undefined) delete process.env.COOKIE_SECRET
   else process.env.COOKIE_SECRET = originalCookieSecret
+  if (originalAiApiKey === undefined) delete process.env.AI_API_KEY
+  else process.env.AI_API_KEY = originalAiApiKey
 })
 
 function stub(context, target, key, implementation) {

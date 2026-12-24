@@ -266,8 +266,148 @@ test('match listing uses provider-aware sorting and status separation', async (c
   await request(server, '/api/matches?status=live')
 
   assert.deepEqual(sorts.upcoming, { startingAt: 1, _id: 1 })
-  assert.deepEqual(sorts.completed, { completedAt: -1, startingAt: -1, _id: -1 })
+  assert.deepEqual(sorts.completed, { startingAt: -1, completedAt: -1, _id: -1 })
   assert.deepEqual(sorts.live, { startingAt: -1, _id: -1 })
+})
+
+test('live Sportmonks fixture appears in Matches live listing with the same match ID', async (context) => {
+  const { server } = serverFor(context)
+  const originalMode = process.env.MATCH_DATA_MODE
+  process.env.MATCH_DATA_MODE = 'real'
+  context.after(() => {
+    process.env.MATCH_DATA_MODE = originalMode
+  })
+
+  let receivedFilter
+  stub(context, Match, 'find', (filter) => {
+    receivedFilter = filter
+    return {
+      select() { return this },
+      sort() { return this },
+      skip() { return this },
+      limit() { return this },
+      async lean() {
+        return [{
+          matchId: 'sportmonks-71111',
+          provider: 'sportmonks',
+          providerFixtureId: 71111,
+          teams: [{ name: 'India' }, { name: 'Sri Lanka' }],
+          status: 'live',
+          currentInnings: 2,
+          currentScore: 89,
+          wickets: 5,
+          overs: 12,
+          legalBalls: 72,
+          inningsScores: [
+            { innings: 1, battingTeamIndex: 0, runs: 191, wickets: 8, overs: 20, legalBalls: 120 },
+            { innings: 2, battingTeamIndex: 1, runs: 89, wickets: 5, overs: 12, legalBalls: 72 },
+          ],
+        }]
+      },
+    }
+  })
+
+  const response = await request(server, '/api/matches?status=live&limit=50')
+  assert.equal(response.status, 200)
+  assert.equal(receivedFilter.status, 'live')
+  assert.equal(response.body.matches[0].matchId, 'sportmonks-71111')
+  assert.equal(response.body.matches[0].status, 'live')
+  assert.equal(response.body.matches[0].provider, 'sportmonks')
+  assert.equal(response.body.matches[0].currentScore, 89)
+  assert.equal(response.body.matches[0].wickets, 5)
+  assert.equal(response.body.matches[0].overs, 12)
+})
+
+test('real live listing applies provider and status filters before pagination', async (context) => {
+  const { server } = serverFor(context)
+  const originalMode = process.env.MATCH_DATA_MODE
+  process.env.MATCH_DATA_MODE = 'real'
+  context.after(() => {
+    process.env.MATCH_DATA_MODE = originalMode
+  })
+  let receivedFilter
+  stub(context, Match, 'find', (filter) => {
+    receivedFilter = filter
+    return {
+      select() { return this },
+      sort() { return this },
+      skip() { return this },
+      limit() { return this },
+      async lean() {
+        return filter.provider === 'sportmonks'
+          ? [{ matchId: 'sportmonks-real-1', provider: 'sportmonks', status: 'live', teams: [], currentScore: 10 }]
+          : []
+      },
+    }
+  })
+
+  const response = await request(server, '/api/matches?status=live&limit=50&page=1')
+  assert.equal(response.status, 200)
+  assert.equal(receivedFilter.status, 'live')
+  assert.equal(receivedFilter.provider, 'sportmonks')
+  assert.equal(response.body.matches[0].matchId, 'sportmonks-real-1')
+})
+
+test('demo live fixture is only used as fallback when no real live fixture exists', async (context) => {
+  const { server } = serverFor(context)
+  const originalMode = process.env.MATCH_DATA_MODE
+  process.env.MATCH_DATA_MODE = 'real'
+  context.after(() => {
+    process.env.MATCH_DATA_MODE = originalMode
+  })
+  let queries = []
+  stub(context, Match, 'find', (filter) => ({
+    select() { return this },
+    sort() { return this },
+    skip() { return this },
+    limit() { return this },
+    async lean() {
+      queries.push(filter)
+      return filter.matchId === 'demo'
+        ? [{ matchId: 'demo', provider: null, status: 'live', teams: [], currentScore: 12 }]
+        : []
+    },
+  }))
+
+  const response = await request(server, '/api/matches?status=live&limit=50&page=1')
+  assert.equal(response.status, 200)
+  assert.equal(queries[0].provider, 'sportmonks')
+  assert.equal(queries[1].matchId, 'demo')
+  assert.equal(response.body.matches[0].matchId, 'demo')
+})
+
+test('upcoming and recent listings use real Sportmonks fixtures only', async (context) => {
+  const { server } = serverFor(context)
+  const originalMode = process.env.MATCH_DATA_MODE
+  const originalRecentDays = process.env.SPORTMONKS_RECENT_DAYS
+  process.env.MATCH_DATA_MODE = 'real'
+  process.env.SPORTMONKS_RECENT_DAYS = '90'
+  context.after(() => {
+    process.env.MATCH_DATA_MODE = originalMode
+    if (originalRecentDays === undefined) delete process.env.SPORTMONKS_RECENT_DAYS
+    else process.env.SPORTMONKS_RECENT_DAYS = originalRecentDays
+  })
+
+  const filters = {}
+  stub(context, Match, 'find', (filter) => ({
+    select() { return this },
+    sort(options) {
+      filters[String(filter.status)] = { filter, options }
+      return this
+    },
+    skip() { return this },
+    limit() { return this },
+    async lean() { return [] },
+  }))
+
+  await request(server, '/api/matches?status=upcoming&limit=20&page=1')
+  await request(server, '/api/matches?status=completed&limit=20&page=1')
+
+  assert.equal(filters.upcoming.filter.provider, 'sportmonks')
+  assert.equal(filters.upcoming.options.startingAt, 1)
+  assert.equal(filters.completed.filter.provider, 'sportmonks')
+  assert.equal(filters.completed.options.startingAt, -1)
+  assert.ok(filters.completed.filter.startingAt.$gte instanceof Date)
 })
 
 test('match leaderboard returns not found for unknown match IDs', async (context) => {

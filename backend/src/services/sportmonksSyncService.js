@@ -5,7 +5,9 @@ const { publishBall, publishMatchUpdate } = require('../sockets/matchSocket')
 const { scheduleCommentaryGeneration } = require('./commentaryService')
 
 let syncTimer = null
+let discoveryTimer = null
 let syncRunning = false
+let discoveryRunning = false
 let syncStarted = false
 let syncCooldownUntil = 0
 
@@ -23,11 +25,24 @@ function normalizeStatus(fixture) {
   const status = String(fixture.status || '').trim().toLowerCase()
   if (['postp.', 'postponed'].includes(status) || status === 'postponed') return 'postponed'
   if (['cancelled', 'canceled'].includes(status)) return 'cancelled'
-  if (['finished', 'abandoned', 'aban.', 'completed', 'stump', 'draw', 'no result'].includes(status)) {
+  if (['finished', 'abandoned', 'aban.', 'completed', 'draw', 'no result'].includes(status)) {
     return 'completed'
   }
   if (['scheduled', 'ns', 'not started', 'upcoming'].includes(status)) return 'upcoming'
-  if (fixture.live === true || status.includes('inn') || status === 'live' || status === 'in progress') return 'live'
+  if (status.includes('innings') ||
+      status.includes('inning') ||
+      status === 'live' ||
+      status === 'in progress' ||
+      status === 'break' ||
+      status === 'stumps' ||
+      status === 'stump' ||
+      status === 'lunch' ||
+      status === 'tea' ||
+      status === 'rain delay' ||
+      status === 'innings break') {
+    return 'live'
+  }
+  if (fixture.live === true) return 'live'
   return 'upcoming'
 }
 
@@ -89,6 +104,30 @@ function parseStartingTimestamp(fixture) {
     if (!Number.isNaN(date.getTime())) return date
   }
   return null
+}
+
+function hasMatchSyncChanged(existing, update) {
+  if (!existing) return true
+  const fields = [
+    'tournament', 'seriesName', 'format', 'startingAt', 'teams', 'venue',
+    'status', 'currentInnings', 'currentScore', 'wickets', 'overs',
+    'currentRunRate', 'legalBalls', 'currentTarget', 'oversPerInnings',
+    'battingTeamIndex', 'bowlingTeamIndex', 'currentBatsman', 'currentBowler',
+    'inningsScores', 'winner', 'result', 'completedAt',
+  ]
+  for (const field of fields) {
+    if (!Object.prototype.hasOwnProperty.call(update, field)) continue
+    const left = existing[field]
+    const right = update[field]
+    if (field === 'startingAt' || field === 'completedAt') {
+      const leftTime = left ? new Date(left).getTime() : null
+      const rightTime = right ? new Date(right).getTime() : null
+      if (leftTime !== rightTime) return true
+      continue
+    }
+    if (JSON.stringify(left) !== JSON.stringify(right)) return true
+  }
+  return false
 }
 
 function deriveDiscoveryMetadata(fixture) {
@@ -373,15 +412,26 @@ async function syncFixture(fixture) {
   const currentInnings = deriveCurrentInnings(fixture, inningsScores, providerBalls)
   const currentSummary = inningsScores.find((item) => item.innings === currentInnings)
   const firstSummary = inningsScores.find((item) => item.innings === 1)
+  const latestCurrentInningsBall = [...providerBalls]
+    .reverse()
+    .find((ball) => {
+      const match = /^S([1-4])$/i.exec(String(ball?.scoreboard || ''))
+      return (!match && currentInnings === 1) || (match && Number(match[1]) === currentInnings)
+    })
+  const latestBatter = latestCurrentInningsBall?.batsman?.fullname ||
+    latestCurrentInningsBall?.batsman?.name ||
+    null
+  const latestBowler = latestCurrentInningsBall?.bowler?.fullname ||
+    latestCurrentInningsBall?.bowler?.name ||
+    null
+  const battingTeamIndex = currentSummary?.battingTeamIndex ?? ((currentInnings - 1) % 2)
+  const bowlingTeamIndex = battingTeamIndex === 0 ? 1 : 0
   const oversPerInnings = deriveOversLimit(fixture)
   const completedAt = status === 'completed' ? parseProviderTimestamp(fixture) : null
   const discovery = deriveDiscoveryMetadata(fixture)
 
   const matchId = `sportmonks-${fixture.id}`
-  const initialMatch = await Match.findOneAndUpdate(
-    { matchId },
-    {
-      $set: {
+  const initialUpdate = {
         matchId,
         provider: 'sportmonks',
         providerFixtureId: Number(fixture.id),
@@ -401,6 +451,10 @@ async function syncFixture(fixture) {
           ? Number((currentSummary.runs / currentSummary.overs).toFixed(2))
           : 0,
         legalBalls: currentSummary?.legalBalls || 0,
+        battingTeamIndex,
+        bowlingTeamIndex,
+        currentBatsman: latestBatter,
+        currentBowler: latestBowler,
         currentTarget: status === 'live' && firstSummary
           ? firstSummary.runs + 1
           : null,
@@ -411,10 +465,16 @@ async function syncFixture(fixture) {
           : null,
         result: fixture.note || (status === 'completed' ? 'Match completed' : null),
         completedAt,
-      },
-    },
-    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true }
-  )
+      }
+  const existingMatch = await Match.findOne({ matchId }).lean()
+  const matchChanged = hasMatchSyncChanged(existingMatch, initialUpdate)
+  const initialMatch = matchChanged
+    ? await Match.findOneAndUpdate(
+        { matchId },
+        { $set: initialUpdate },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true }
+      )
+    : existingMatch
 
   let newBallCount = 0
   let latestSeq = initialMatch.lastBallSeq || 0
@@ -466,10 +526,7 @@ async function syncFixture(fixture) {
     newlySavedBalls.push(saved)
   }
 
-  const match = await Match.findOneAndUpdate(
-    { matchId },
-    {
-      $set: {
+  const finalUpdate = {
         status,
         tournament: discovery.tournament,
         seriesName: discovery.seriesName,
@@ -480,6 +537,10 @@ async function syncFixture(fixture) {
         wickets: currentSummary?.wickets || 0,
         overs: currentSummary?.overs || 0,
         legalBalls: currentSummary?.legalBalls || 0,
+        battingTeamIndex,
+        bowlingTeamIndex,
+        currentBatsman: latestBatter,
+        currentBowler: latestBowler,
         currentRunRate: currentSummary && currentSummary.overs > 0
           ? Number((currentSummary.runs / currentSummary.overs).toFixed(2))
           : 0,
@@ -494,17 +555,79 @@ async function syncFixture(fixture) {
           : null,
         result: fixture.note || (status === 'completed' ? 'Match completed' : null),
         completedAt,
-      },
-    },
-    { runValidators: true, returnDocument: 'after' }
-  )
+      }
+  const finalMatchChanged = matchChanged ||
+    hasMatchSyncChanged(existingMatch, finalUpdate) ||
+    latestSeq !== (existingMatch?.lastBallSeq || 0)
+  const match = finalMatchChanged
+    ? await Match.findOneAndUpdate(
+        { matchId },
+        { $set: { ...finalUpdate, lastBallSeq: latestSeq } },
+        { runValidators: true, returnDocument: 'after' }
+      )
+    : initialMatch
 
   for (const saved of newlySavedBalls) {
     publishBall(saved, match)
     scheduleCommentaryGeneration(saved)
   }
-  publishMatchUpdate(match)
+  if (finalMatchChanged || newBallCount > 0) publishMatchUpdate(match)
   return { match, newBallCount }
+}
+
+async function syncLiveSportmonksMatches() {
+  const liveIds = new Set()
+  const liveFixturesById = new Map()
+  let liveResponse = { data: [] }
+
+  try {
+    liveResponse = await getLivescores({ include: true })
+  } catch (error) {
+    if (error.statusCode === 503) throw error
+  }
+
+  for (const fixture of (Array.isArray(liveResponse.data) ? liveResponse.data : [])) {
+    if (fixture?.id != null) {
+      const fixtureId = String(fixture.id)
+      liveIds.add(fixtureId)
+      liveFixturesById.set(fixtureId, fixture)
+    }
+  }
+
+  const knownLiveMatches = await Match.find({
+    provider: 'sportmonks',
+    status: 'live',
+  })
+    .select('providerFixtureId')
+    .lean()
+  for (const match of knownLiveMatches) {
+    if (match.providerFixtureId != null) liveIds.add(String(match.providerFixtureId))
+  }
+
+  let synced = 0
+  let newBalls = 0
+  for (const fixtureId of liveIds) {
+    try {
+      let fixture = liveFixturesById.get(fixtureId)
+      try {
+        const detailedResponse = await getFixture(fixtureId, { include: true })
+        if (detailedResponse?.data) fixture = detailedResponse.data
+      } catch (error) {
+        if (![502, 504].includes(error.statusCode)) throw error
+      }
+      if (!fixture) continue
+      fixture.live = normalizeStatus(fixture) === 'live'
+      const result = await syncFixture(fixture)
+      synced += 1
+      newBalls += result.newBallCount
+    } catch (error) {
+      if (error.statusCode === 503) throw error
+      if ([502, 504].includes(error.statusCode)) continue
+      throw error
+    }
+  }
+
+  return { synced, newBalls }
 }
 
 async function syncSportmonksMatches({ limit = 2000 } = {}) {
@@ -512,23 +635,28 @@ async function syncSportmonksMatches({ limit = 2000 } = {}) {
   const fixturesById = new Map()
   let page = 1
 
-  while (fixturesById.size < safeLimit && page <= 20) {
-    const fixtureResponse = await getFixtures({ page, limit: 100, include: false })
-    const pageFixtures = Array.isArray(fixtureResponse.data) ? fixtureResponse.data : []
-    for (const fixture of pageFixtures) {
-      if (fixture?.id != null) fixturesById.set(String(fixture.id), fixture)
-      if (fixturesById.size >= safeLimit) break
-    }
-    if (pageFixtures.length === 0) break
+  let fixtureDiscoveryError = null
+  try {
+    while (fixturesById.size < safeLimit && page <= 20) {
+      const fixtureResponse = await getFixtures({ page, limit: 100, include: false })
+      const pageFixtures = Array.isArray(fixtureResponse.data) ? fixtureResponse.data : []
+      for (const fixture of pageFixtures) {
+        if (fixture?.id != null) fixturesById.set(String(fixture.id), fixture)
+        if (fixturesById.size >= safeLimit) break
+      }
+      if (pageFixtures.length === 0) break
 
-    const pagination = fixtureResponse.meta?.pagination || fixtureResponse.pagination || null
-    const lastPage = Number(pagination?.last_page ?? pagination?.total_pages ?? 0)
-    if (lastPage > 0) {
-      if (page >= lastPage) break
-    } else {
-      if (pageFixtures.length < 100) break
+      const pagination = fixtureResponse.meta?.pagination || fixtureResponse.pagination || null
+      const lastPage = Number(pagination?.last_page ?? pagination?.total_pages ?? 0)
+      if (lastPage > 0) {
+        if (page >= lastPage) break
+      } else {
+        if (pageFixtures.length < 100) break
+      }
+      page += 1
     }
-    page += 1
+  } catch (error) {
+    fixtureDiscoveryError = error
   }
 
   const discovered = [...fixturesById.values()]
@@ -544,12 +672,28 @@ async function syncSportmonksMatches({ limit = 2000 } = {}) {
       .map((fixture) => Number(fixture.id))
       .filter(Number.isFinite)
   )
+  for (const liveFixture of (Array.isArray(liveResponse.data) ? liveResponse.data : [])) {
+    if (liveFixture?.id != null) {
+      liveFixture.live = true
+      fixturesById.set(String(liveFixture.id), liveFixture)
+    }
+  }
   for (const fixture of discovered) {
     if (liveIds.has(Number(fixture.id))) fixture.live = true
   }
 
-  const completedCandidates = discovered
-    .filter((fixture) => normalizeStatus(fixture) === 'completed')
+  const combinedFixtures = [...fixturesById.values()]
+  const recentDays = Math.min(
+    365,
+    Math.max(30, Number.parseInt(process.env.SPORTMONKS_RECENT_DAYS, 10) || 90)
+  )
+  const recentCutoff = Date.now() - recentDays * 24 * 60 * 60 * 1000
+  const completedCandidates = combinedFixtures
+    .filter((fixture) => {
+      if (normalizeStatus(fixture) !== 'completed') return false
+      const startingAt = parseStartingTimestamp(fixture)
+      return Boolean(startingAt && startingAt.getTime() >= recentCutoff)
+    })
     .sort((left, right) => {
       const leftDate = parseStartingTimestamp(left)?.getTime() || 0
       const rightDate = parseStartingTimestamp(right)?.getTime() || 0
@@ -557,17 +701,27 @@ async function syncSportmonksMatches({ limit = 2000 } = {}) {
     })
     .slice(0, 20)
 
-  const upcomingAndLiveCandidates = discovered.filter((fixture) => {
-    const status = normalizeStatus(fixture)
-    if (status === 'live') return true
-    if (status !== 'upcoming') return false
-    const startingAt = parseStartingTimestamp(fixture)
-    if (!startingAt || Number.isNaN(startingAt.getTime())) return false
-    const explicitScheduledStatus = /^(ns|scheduled|not started|upcoming)$/i.test(
-      String(fixture.status || '').trim()
-    )
-    return explicitScheduledStatus || startingAt.getTime() >= Date.now()
-  })
+  const liveCandidates = combinedFixtures.filter(
+    (fixture) => normalizeStatus(fixture) === 'live'
+  )
+  const upcomingCandidates = combinedFixtures
+    .filter((fixture) => {
+      const status = normalizeStatus(fixture)
+      if (status !== 'upcoming') return false
+      const startingAt = parseStartingTimestamp(fixture)
+      if (!startingAt || Number.isNaN(startingAt.getTime())) return false
+      const explicitScheduledStatus = /^(ns|scheduled|not started|upcoming)$/i.test(
+        String(fixture.status || '').trim()
+      )
+      return explicitScheduledStatus || startingAt.getTime() >= Date.now()
+    })
+    .sort((left, right) => {
+      const leftDate = parseStartingTimestamp(left)?.getTime() || Number.MAX_SAFE_INTEGER
+      const rightDate = parseStartingTimestamp(right)?.getTime() || Number.MAX_SAFE_INTEGER
+      return leftDate - rightDate
+    })
+    .slice(0, 12)
+  const upcomingAndLiveCandidates = [...liveCandidates, ...upcomingCandidates]
 
   const fixtures = new Map()
   for (const fixture of [...completedCandidates, ...upcomingAndLiveCandidates]) {
@@ -595,18 +749,28 @@ async function syncSportmonksMatches({ limit = 2000 } = {}) {
 async function startSportmonksSync() {
   if (syncStarted) return
   syncStarted = true
-  const intervalMs = Math.min(300000, Math.max(30000, Number(process.env.SPORTMONKS_POLL_INTERVAL_MS) || 60000))
+  const intervalMs = Math.min(
+    30000,
+    Math.max(2000, Number(process.env.SPORTMONKS_POLL_INTERVAL_MS) || 3000)
+  )
+  const discoveryIntervalMs = Math.min(
+    300000,
+    Math.max(30000, Number(process.env.SPORTMONKS_DISCOVERY_INTERVAL_MS) || 60000)
+  )
 
   const runSync = () => {
     if (syncRunning || Date.now() < syncCooldownUntil) return
     syncRunning = true
-    void syncSportmonksMatches()
+    void syncLiveSportmonksMatches()
       .catch((error) => {
         if (error.statusCode === 503) {
           syncCooldownUntil = Date.now() + 300000
           console.error('[Sportmonks] sync paused for 5 minutes after a rate limit or temporary service failure.')
         } else {
-          console.error(`[Sportmonks] sync failed: ${error.message || 'Provider unavailable'}`)
+          const providerStatus = Number.isInteger(error.providerStatusCode)
+            ? ` providerStatus=${error.providerStatusCode}`
+            : ''
+          console.error(`[Sportmonks] sync failed:${providerStatus} ${error.message || 'Provider unavailable'}`)
         }
       })
       .finally(() => {
@@ -618,6 +782,21 @@ async function startSportmonksSync() {
     runSync()
   }, intervalMs)
   syncTimer.unref?.()
+  discoveryTimer = setInterval(() => {
+    if (discoveryRunning || Date.now() < syncCooldownUntil) return
+    discoveryRunning = true
+    void syncSportmonksMatches()
+      .catch((error) => {
+        const providerStatus = Number.isInteger(error.providerStatusCode)
+          ? ` providerStatus=${error.providerStatusCode}`
+          : ''
+        console.error(`[Sportmonks] discovery sync failed:${providerStatus} ${error.message || 'Provider unavailable'}`)
+      })
+      .finally(() => {
+        discoveryRunning = false
+      })
+  }, discoveryIntervalMs)
+  discoveryTimer.unref?.()
   runSync()
 }
 
@@ -627,6 +806,10 @@ async function stopSportmonksSync() {
   if (syncTimer) {
     clearInterval(syncTimer)
     syncTimer = null
+  }
+  if (discoveryTimer) {
+    clearInterval(discoveryTimer)
+    discoveryTimer = null
   }
 }
 
@@ -644,5 +827,6 @@ module.exports = {
   startSportmonksSync,
   stopSportmonksSync,
   syncFixture,
+  syncLiveSportmonksMatches,
   syncSportmonksMatches,
 }

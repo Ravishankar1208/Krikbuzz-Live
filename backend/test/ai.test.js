@@ -60,6 +60,11 @@ function stubMatchFacts(context, overrides = {}) {
     sort() { return this },
     lean: async () => balls,
   }))
+  stub(context, Commentary, 'find', () => ({
+    sort() { return this },
+    select() { return this },
+    lean: async () => [],
+  }))
 }
 
 function responseRecorder() {
@@ -161,6 +166,112 @@ test('Ask Match calls the LLM with the question and verified match facts', async
   assert.equal(providerInput[0], 'What is the current score?')
   assert.equal(providerInput[1], 'The current score is 77/2 in innings 1.')
   assert.equal(providerInput[2].currentScore, 77)
+})
+
+test('Ask Match keeps real and demo match identities isolated', async (context) => {
+  const originalMatchFindOne = Match.findOne
+  const originalBallFind = Ball.find
+  const originalGenerateAskMatchAnswer = aiService.generateAskMatchAnswer
+  let realBallFilter
+  let realMatchFilter
+  let providerFacts
+
+  Match.findOne = (filter) => {
+    realMatchFilter = filter
+    const matchId = filter.matchId
+    const match = matchId === 'sportmonks-71111'
+      ? {
+          matchId,
+          provider: 'sportmonks',
+          teams: [{ name: 'India', shortName: 'IND' }, { name: 'Sri Lanka', shortName: 'SL' }],
+          status: 'live',
+          currentInnings: 2,
+          currentScore: 89,
+          legalBalls: 72,
+          wickets: 5,
+          overs: 12,
+          currentRunRate: 7.42,
+          currentTarget: 192,
+          inningsScores: [
+            { innings: 1, battingTeamIndex: 0, runs: 191, wickets: 8, legalBalls: 120, overs: 20 },
+            { innings: 2, battingTeamIndex: 1, runs: 89, wickets: 5, legalBalls: 72, overs: 12 },
+          ],
+          cycleNumber: 1,
+          currentBatsman: 'Wanindu Hasaranga',
+          nonStriker: 'Charith Asalanka',
+          currentBowler: 'Arshdeep Singh',
+        }
+      : {
+          matchId: 'demo',
+          teams: [{ name: 'Falcons', shortName: 'FAL' }, { name: 'Titans', shortName: 'TIT' }],
+          status: 'live',
+          currentInnings: 1,
+          currentScore: 77,
+          legalBalls: 42,
+          wickets: 2,
+          currentRunRate: 11,
+          inningsScores: [],
+          cycleNumber: 1,
+        }
+    return {
+      select() { return this },
+      lean: async () => match,
+    }
+  }
+  Ball.find = (filter) => {
+    realBallFilter = filter
+    return {
+      sort() { return this },
+      lean: async () => filter.matchId === 'sportmonks-71111'
+        ? [{ innings: 2, overNumber: 12, ballNumber: 1, batter: 'Wanindu Hasaranga', batterRuns: 1, totalRuns: 1, wicket: { isWicket: false } }]
+        : [{ innings: 1, overNumber: 7, ballNumber: 1, batter: 'Player A', batterRuns: 4, totalRuns: 4, wicket: { isWicket: false } }],
+    }
+  }
+  const originalCommentaryFind = Commentary.find
+  Commentary.find = () => ({
+    sort() { return this },
+    select() { return this },
+    lean: async () => [],
+  })
+  aiService.generateAskMatchAnswer = async (question, verifiedAnswer, facts) => {
+    providerFacts = facts
+    return verifiedAnswer
+  }
+  context.after(() => {
+    Match.findOne = originalMatchFindOne
+    Ball.find = originalBallFind
+    Commentary.find = originalCommentaryFind
+    aiService.generateAskMatchAnswer = originalGenerateAskMatchAnswer
+  })
+
+  const realResponse = responseRecorder()
+  await aiController.askMatch(
+    { params: { id: 'sportmonks-71111' }, body: { question: 'What is the current score?' } },
+    realResponse,
+    (error) => { throw error }
+  )
+  assert.equal(realResponse.statusCode, 200)
+  assert.equal(realResponse.body.matchId, 'sportmonks-71111')
+  assert.equal(realResponse.body.answer, 'The current score is 89/5 in innings 2.')
+  assert.equal(realMatchFilter.matchId, 'sportmonks-71111')
+  assert.equal(realBallFilter.matchId, 'sportmonks-71111')
+  assert.equal(providerFacts.matchId, 'sportmonks-71111')
+  assert.equal(providerFacts.matchName, 'India vs Sri Lanka')
+  assert.equal(providerFacts.target, 192)
+  assert.equal(providerFacts.teams.some((team) => team.name === 'Falcons'), false)
+
+  providerFacts = null
+  const demoResponse = responseRecorder()
+  await aiController.askMatch(
+    { params: { id: 'demo' }, body: { question: 'What is the current score?' } },
+    demoResponse,
+    (error) => { throw error }
+  )
+  assert.equal(demoResponse.statusCode, 200)
+  assert.equal(demoResponse.body.matchId, 'demo')
+  assert.equal(providerFacts.matchId, 'demo')
+  assert.equal(providerFacts.matchName, 'Falcons vs Titans')
+  assert.equal(providerFacts.currentScore, 77)
 })
 
 test('Ask Match uses deterministic fallback for provider failure and rejects ungrounded output', async (context) => {
@@ -349,12 +460,269 @@ test('Ask Match rejects provider-invented player names and statistics', () => {
   )
 })
 
-test('AI moderation blocks obvious abuse and allows normal cricket discussion', async () => {
-  const blocked = await aiService.moderateMessage('I will kill you')
-  assert.equal(blocked.allowed, false)
+test('AI reports missing and invalid key states without exposing credentials', async (context) => {
+  const originalApiKey = process.env.AI_API_KEY
+  const originalProvider = process.env.AI_PROVIDER
+  const originalModel = process.env.AI_MODEL
+  const originalFetch = global.fetch
+  context.after(() => {
+    if (originalApiKey === undefined) delete process.env.AI_API_KEY
+    else process.env.AI_API_KEY = originalApiKey
+    if (originalProvider === undefined) delete process.env.AI_PROVIDER
+    else process.env.AI_PROVIDER = originalProvider
+    if (originalModel === undefined) delete process.env.AI_MODEL
+    else process.env.AI_MODEL = originalModel
+    global.fetch = originalFetch
+  })
 
-  const allowed = await aiService.moderateMessage('Great cover drive!')
-  assert.equal(allowed.allowed, true)
+  process.env.AI_PROVIDER = 'gemini'
+  delete process.env.AI_API_KEY
+  process.env.AI_MODEL = 'gemini-2.5-flash'
+  const missing = await aiService.getAIConnectionStatus()
+  assert.equal(missing.configured, false)
+  assert.equal(missing.available, false)
+  assert.equal(missing.status, 'unconfigured')
+  await assert.rejects(
+    aiService.generateText('test'),
+    (error) => error.code === 'AI_NOT_CONFIGURED'
+  )
+
+  process.env.AI_API_KEY = 'invalid-test-key'
+  global.fetch = async () => ({
+    ok: false,
+    status: 403,
+  })
+  const invalid = await aiService.getAIConnectionStatus()
+  assert.equal(invalid.configured, true)
+  assert.equal(invalid.available, false)
+  assert.equal(invalid.status, 'permission-denied')
+  assert.equal(JSON.stringify(invalid).includes('invalid-test-key'), false)
+})
+
+test('Gemini 429 parser handles JSON details, Retry-After, plain text, and missing details', async () => {
+  const jsonResponse = {
+    status: 429,
+    headers: { get: (name) => name.toLowerCase() === 'retry-after' ? '12' : null },
+    text: async () => JSON.stringify({
+      error: {
+        message: 'Quota exceeded for generativelanguage.googleapis.com/generate_content_free_tier_requests',
+        status: 'RESOURCE_EXHAUSTED',
+        details: [{
+          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+          violations: [{ quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests', quotaId: 'generate_content_free_tier_requests', quotaDimensions: { model: 'gemini-3.1-flash-lite' } }],
+        }, {
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay: '30s',
+        }],
+      },
+    }),
+  }
+  const parsedJson = await aiService.parseGeminiError(jsonResponse)
+  assert.equal(parsedJson.message.includes('Quota exceeded'), true)
+  assert.equal(parsedJson.googleStatus, 'RESOURCE_EXHAUSTED')
+  assert.equal(parsedJson.quotaMetric, 'generativelanguage.googleapis.com/generate_content_free_tier_requests')
+  assert.equal(parsedJson.quotaId, 'generate_content_free_tier_requests')
+  assert.equal(parsedJson.retryDelay, '30s')
+  assert.equal(parsedJson.retryAfter, '12')
+  assert.equal(parsedJson.errorDetails.length, 2)
+
+  const detailResponse = {
+    status: 429,
+    headers: { get: () => null },
+    text: async () => JSON.stringify({
+      error: {
+        message: 'Daily quota exhausted',
+        status: 'RESOURCE_EXHAUSTED',
+        details: [{
+          quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+          quotaId: 'requests_per_day',
+          quotaValue: 20,
+        }],
+      },
+    }),
+  }
+  const daily = await aiService.parseGeminiError(detailResponse)
+  assert.equal(daily.quotaMetric, 'generativelanguage.googleapis.com/generate_content_free_tier_requests')
+  assert.equal(daily.quotaId, 'requests_per_day')
+  assert.equal(daily.quotaValue, 20)
+  assert.equal(aiService.classify429(daily).status, 'daily-quota-exceeded')
+
+  const plain = await aiService.parseGeminiError({
+    status: 429,
+    headers: { get: () => null },
+    text: async () => 'Too many requests',
+  })
+  assert.equal(plain.message, 'Too many requests')
+  assert.equal(plain.errorDetails.length, 0)
+  assert.equal(plain.quotaMetric, null)
+
+  const missing = await aiService.parseGeminiError({
+    status: 429,
+    headers: { get: () => null },
+    json: async () => ({ error: { status: 'RESOURCE_EXHAUSTED' } }),
+  })
+  assert.equal(missing.googleStatus, 'RESOURCE_EXHAUSTED')
+  assert.equal(missing.message, '')
+  assert.equal(missing.errorDetails.length, 0)
+  assert.equal(missing.quotaId, null)
+
+  assert.equal(aiService.classify429({ message: 'Billing account not enabled', googleStatus: 'RESOURCE_EXHAUSTED' }).status, 'billing-restriction')
+  assert.equal(aiService.classify429({ message: 'Requests per minute quota exceeded', googleStatus: 'RESOURCE_EXHAUSTED' }).status, 'rate-limit-exceeded')
+  assert.equal(aiService.classify429({ message: 'Token limit exceeded', googleStatus: 'RESOURCE_EXHAUSTED' }).status, 'token-limit-exceeded')
+  assert.equal(aiService.classify429({ message: 'Permission denied for project', googleStatus: 'PERMISSION_DENIED' }).status, 'permission-denied')
+})
+
+test('Gemini HTTP errors are mapped without exposing credentials', async (context) => {
+  const originalApiKey = process.env.AI_API_KEY
+  const originalProvider = process.env.AI_PROVIDER
+  const originalModel = process.env.AI_MODEL
+  const originalFetch = global.fetch
+  context.after(() => {
+    if (originalApiKey === undefined) delete process.env.AI_API_KEY
+    else process.env.AI_API_KEY = originalApiKey
+    if (originalProvider === undefined) delete process.env.AI_PROVIDER
+    else process.env.AI_PROVIDER = originalProvider
+    if (originalModel === undefined) delete process.env.AI_MODEL
+    else process.env.AI_MODEL = originalModel
+    global.fetch = originalFetch
+  })
+
+  process.env.AI_PROVIDER = 'gemini'
+  process.env.AI_API_KEY = 'secret-test-key'
+  process.env.AI_MODEL = 'gemini-3.1-flash-lite'
+
+  const errorCases = [
+    [400, 'INVALID_ARGUMENT', 'The model is invalid.', 'AI_INVALID_REQUEST'],
+    [401, 'UNAUTHENTICATED', 'API key is invalid.', 'AI_INVALID_KEY'],
+    [403, 'PERMISSION_DENIED', 'Project is not eligible.', 'AI_PERMISSION_DENIED'],
+    [404, 'NOT_FOUND', 'Model not found.', 'AI_MODEL_UNSUPPORTED'],
+    [429, 'RESOURCE_EXHAUSTED', 'Quota exceeded.', 'AI_QUOTA_EXCEEDED'],
+    [500, 'INTERNAL', 'Provider failure.', 'AI_PROVIDER_ERROR'],
+  ]
+
+  for (const [status, googleStatus, message, expectedCode] of errorCases) {
+    global.fetch = async () => ({
+      ok: false,
+      status,
+      json: async () => status === 429
+        ? {
+            error: {
+              message,
+              status: googleStatus,
+              details: [{
+                quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+                quotaId: 'generate_content_free_tier_requests',
+                quotaValue: 0,
+                retryDelay: '30s',
+              }],
+            },
+          }
+        : { error: { message, status: googleStatus } },
+    })
+
+    await assert.rejects(
+      aiService.generateText('test'),
+      (error) => {
+        assert.equal(error.code, expectedCode)
+        assert.equal(error.statusCode, status)
+        assert.equal(error.googleStatus, googleStatus)
+        assert.equal(error.message, message)
+        assert.equal(error.message.includes('secret-test-key'), false)
+        if (status === 429) {
+          assert.equal(error.quotaValue, 0)
+          assert.equal(error.retryDelay, '30s')
+        }
+        return true
+      }
+    )
+  }
+
+  const status = await aiService.getAIConnectionStatus()
+  assert.equal(status.status, 'provider-error')
+  assert.equal(status.httpStatus, 500)
+  assert.equal(JSON.stringify(status).includes('secret-test-key'), false)
+})
+
+test('Gemini timeout and provider errors fall back safely', async (context) => {
+  const originalApiKey = process.env.AI_API_KEY
+  const originalProvider = process.env.AI_PROVIDER
+  const originalModel = process.env.AI_MODEL
+  const originalFetch = global.fetch
+  context.after(() => {
+    if (originalApiKey === undefined) delete process.env.AI_API_KEY
+    else process.env.AI_API_KEY = originalApiKey
+    if (originalProvider === undefined) delete process.env.AI_PROVIDER
+    else process.env.AI_PROVIDER = originalProvider
+    if (originalModel === undefined) delete process.env.AI_MODEL
+    else process.env.AI_MODEL = originalModel
+    global.fetch = originalFetch
+  })
+
+  process.env.AI_PROVIDER = 'gemini'
+  process.env.AI_API_KEY = 'timeout-test-key'
+  process.env.AI_MODEL = 'gemini-2.5-flash'
+  global.fetch = async (_url, options) => {
+    await new Promise((_resolve, reject) => {
+      const signal = options.signal
+      if (signal?.aborted) {
+        const error = new Error('aborted')
+        error.name = 'AbortError'
+        reject(error)
+        return
+      }
+      signal?.addEventListener('abort', () => {
+        const error = new Error('aborted')
+        error.name = 'AbortError'
+        reject(error)
+      })
+    })
+  }
+
+  await assert.rejects(
+    aiService.generateText('test'),
+    (error) => error.code === 'AI_TIMEOUT'
+  )
+})
+
+test('Ask Match accepts verified number-word rephrasing', () => {
+  const data = {
+    teams: [],
+    batterRuns: {},
+    bowlerWickets: {},
+    currentPlayers: {},
+    winner: null,
+  }
+  assert.equal(
+    aiController.containsOnlyVerifiedClaims(
+      'In innings two, the score currently stands at 13/0.',
+      'The current score is 13/0 in innings 2.',
+      data
+    ),
+    true
+  )
+  assert.equal(
+    aiController.containsOnlyVerifiedClaims(
+      'The current score is 13/0.',
+      'The current score is 13/0 in innings 2.',
+      data
+    ),
+    true
+  )
+})
+
+test('AI moderation blocks obvious abuse and allows normal cricket discussion', async () => {
+  const originalApiKey = process.env.AI_API_KEY
+  delete process.env.AI_API_KEY
+  try {
+    const blocked = await aiService.moderateMessage('I will kill you')
+    assert.equal(blocked.allowed, false)
+
+    const allowed = await aiService.moderateMessage('Great cover drive!')
+    assert.equal(allowed.allowed, true)
+  } finally {
+    if (originalApiKey === undefined) delete process.env.AI_API_KEY
+    else process.env.AI_API_KEY = originalApiKey
+  }
 })
 
 test('commentary persists once per saved ball and falls back when AI generation fails', async (context) => {

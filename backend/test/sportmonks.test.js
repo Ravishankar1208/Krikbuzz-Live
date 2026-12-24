@@ -8,6 +8,8 @@ test('Sportmonks fixture status and team normalization stay in demo-compatible s
   } = require('../src/services/sportmonksSyncService')
 
   assert.equal(normalizeStatus({ live: true, status: '1st Innings' }), 'live')
+  assert.equal(normalizeStatus({ live: true, status: '2nd Innings' }), 'live')
+  assert.equal(normalizeStatus({ live: false, status: 'Stumps' }), 'live')
   assert.equal(normalizeStatus({ live: false, status: 'Finished' }), 'completed')
   assert.equal(normalizeStatus({ live: true, status: 'Finished' }), 'completed')
   assert.equal(normalizeStatus({ live: false, status: 'Scheduled' }), 'upcoming')
@@ -216,4 +218,13 @@ test('Sportmonks service maps invalid credentials to a safe provider error', asy
     global.fetch = originalFetch
     delete process.env.SPORTMONKS_API_TOKEN
   }
+})
+
+test('EADDRINUSE startup error is clear and never suggests changing the port', () => {
+  const { getServerListenErrorMessage } = require('../src/utils/serverListenError')
+  const message = getServerListenErrorMessage({ code: 'EADDRINUSE' })
+  assert.equal(
+    message,
+    'Port 5000 is already in use. Stop the existing backend process before starting another instance.'
+  )
 })

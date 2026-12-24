@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import api from '../services/api.js'
+import useSocket from '../hooks/useSocket.js'
 import { formatMatchDate, formatMatchDateTime } from '../utils/matchDate.js'
 
 const STATUS_OPTIONS = [
@@ -38,7 +39,7 @@ function MatchCard({ match }) {
               : 'bg-blue-50 text-blue-700'
         }`}>
           {match.status === 'live' && <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-emerald-500" />}
-          {match.status}
+          {match.status === 'live' && match.matchId === 'demo' ? 'live · demo' : match.status}
         </span>
       </div>
 
@@ -80,6 +81,28 @@ function MatchCard({ match }) {
       </div>
     </article>
   )
+}
+
+function LiveMatchSubscriptions({ liveMatches, onBall, onMatchUpdate }) {
+  return liveMatches.map((match) => (
+    <LiveMatchSubscription
+      key={match.matchId}
+      match={match}
+      onBall={onBall}
+      onMatchUpdate={onMatchUpdate}
+    />
+  ))
+}
+
+function LiveMatchSubscription({ match, onBall, onMatchUpdate }) {
+  useSocket({
+    matchId: match.matchId,
+    since: match.lastBallSeq || 0,
+    onBall,
+    onMatchUpdate,
+    enabled: Boolean(match.matchId) && match.status === 'live',
+  })
+  return null
 }
 
 export default function Matches() {
@@ -133,7 +156,7 @@ export default function Matches() {
   }, [setSearchParams])
 
   const filters = useMemo(() => ({
-    limit: 12,
+    limit: status === 'live' ? 50 : 12,
     page: 1,
     ...(search ? { search } : {}),
     ...(status ? { status } : {}),
@@ -172,6 +195,47 @@ export default function Matches() {
     }
   }, [filters])
 
+  useEffect(() => {
+    if (!status) return undefined
+    const interval = window.setInterval(() => {
+      api.get('/matches', { params: filters })
+        .then(({ data }) => {
+          setMatches(Array.isArray(data.matches) ? data.matches : [])
+          setHasMore(Boolean(data.pagination?.hasMore))
+          setError('')
+        })
+        .catch((requestError) => {
+          setError(requestError.response?.data?.message || 'Matches could not be refreshed.')
+        })
+    }, status === 'live' ? 5000 : 10000)
+    return () => window.clearInterval(interval)
+  }, [filters, status])
+
+  const updateLiveMatch = useCallback((message) => {
+    const score = message?.score
+    if (!message?.matchId || !score) return
+    setMatches((currentMatches) => {
+      if (score.status && score.status !== 'live') {
+        return currentMatches.filter((match) => match.matchId !== message.matchId)
+      }
+      return currentMatches.map((match) => (
+        match.matchId === message.matchId
+          ? { ...match, ...score }
+          : match
+      ))
+    })
+  }, [])
+
+  const updateLiveBall = useCallback((_ball, score) => {
+    if (!score?.matchId) return
+    setMatches((currentMatches) => currentMatches.map((match) => (
+      match.matchId === score.matchId &&
+      (match.lastBallSeq || 0) <= (score.lastBallSeq || 0)
+        ? { ...match, ...score }
+        : match
+    )))
+  }, [])
+
   async function loadMore() {
     if (loadingMore || !hasMore) return
     setLoadingMore(true)
@@ -202,6 +266,13 @@ export default function Matches() {
 
   return (
     <div className="min-h-full bg-slate-50">
+      {status === 'live' && (
+        <LiveMatchSubscriptions
+          liveMatches={matches}
+          onBall={updateLiveBall}
+          onMatchUpdate={updateLiveMatch}
+        />
+      )}
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
         <header>
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Match centre</p>

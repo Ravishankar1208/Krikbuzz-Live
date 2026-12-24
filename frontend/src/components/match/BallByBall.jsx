@@ -144,7 +144,7 @@ export default function BallByBall({ events = [] }) {
         </ol>
       ) : (
         <p className="px-5 py-8 text-center text-sm text-slate-500 sm:px-6">
-          Ball-by-ball events will appear here when available.
+          Detailed ball-by-ball delivery data is unavailable from the provider for this fixture.
         </p>
       )}
     </section>

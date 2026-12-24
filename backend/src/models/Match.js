@@ -170,6 +170,18 @@ const matchSchema = new mongoose.Schema(
       max: 50,
       default: null,
     },
+    battingTeamIndex: {
+      type: Number,
+      min: 0,
+      max: 1,
+      default: null,
+    },
+    bowlingTeamIndex: {
+      type: Number,
+      min: 0,
+      max: 1,
+      default: null,
+    },
     currentBatsman: {
       type: String,
       trim: true,

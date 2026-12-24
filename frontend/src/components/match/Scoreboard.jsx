@@ -182,6 +182,11 @@ export default function Scoreboard({
             <p className="mt-2 text-sm text-slate-600">
               Overs <span className="font-semibold text-[#172033]">{activeSummary?.overs ?? score.overs ?? '—'}</span>
             </p>
+            {activeInnings === score.currentInnings && (
+              <p className="mt-2 text-xs text-slate-500">
+                {score.currentBowler ? `Bowling: ${score.currentBowler}` : 'Current bowler unavailable'}
+              </p>
+            )}
             <div className="mt-4 flex flex-wrap gap-2">
               {teams.map((team, index) => (
                 <span
@@ -206,6 +211,27 @@ export default function Scoreboard({
               />
               <ScoreStat label="Legal balls" value={activeSummary?.legalBalls ?? score.legalBalls} />
               {score.currentTarget != null && <ScoreStat label="Target" value={score.currentTarget} />}
+              {score.status === 'live' && score.currentInnings === 2 &&
+                score.currentTarget != null && (
+                  <ScoreStat
+                    label="Required run rate"
+                    value={(score.oversPerInnings && score.overs != null)
+                      ? (() => {
+                          const ballsRemaining = Math.max(
+                            0,
+                            (score.oversPerInnings * 6) - (score.legalBalls || 0)
+                          )
+                          const runsRemaining = Math.max(
+                            0,
+                            score.currentTarget - (score.currentScore || 0)
+                          )
+                          return ballsRemaining > 0
+                            ? ((runsRemaining * 6) / ballsRemaining).toFixed(2)
+                            : '—'
+                        })()
+                      : '—'}
+                  />
+                )}
               {activeSummary?.extras?.total != null && (
                 <ScoreStat label="Extras" value={activeSummary.extras.total} />
               )}

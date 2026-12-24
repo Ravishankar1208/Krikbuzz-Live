@@ -39,7 +39,7 @@ export default function useLiveMatch(initialMatch, initialBall = null, onDeliver
     ))
 
     if (
-      scoreSnapshot?.matchId === initialMatch?.matchId &&
+      scoreSnapshot?.matchId === match?.matchId &&
       Number.isSafeInteger(scoreSnapshot.lastBallSeq)
     ) {
       setMatch((currentMatch) => (
@@ -50,7 +50,7 @@ export default function useLiveMatch(initialMatch, initialBall = null, onDeliver
     }
 
     onDelivery?.(ball, scoreSnapshot)
-  }, [initialMatch?.matchId, onDelivery])
+  }, [match?.matchId, onDelivery])
 
   const initialSeq = Math.min(
     initialMatch?.lastBallSeq || 0,

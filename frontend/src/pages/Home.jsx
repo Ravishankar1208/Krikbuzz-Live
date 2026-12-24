@@ -24,21 +24,23 @@ function EmptyState({ title, description, isLoading = false }) {
   )
 }
 
-function LiveMatchSubscriptions({ liveMatches, onBall }) {
+function LiveMatchSubscriptions({ liveMatches, onBall, onMatchUpdate }) {
   return liveMatches.map((match) => (
     <LiveMatchSubscription
       key={match.matchId}
       match={match}
       onBall={onBall}
+      onMatchUpdate={onMatchUpdate}
     />
   ))
 }
 
-function LiveMatchSubscription({ match, onBall }) {
+function LiveMatchSubscription({ match, onBall, onMatchUpdate }) {
   useSocket({
     matchId: match.matchId,
     since: match.lastBallSeq || 0,
     onBall,
+    onMatchUpdate,
     enabled: Boolean(match.matchId) && match.status === 'live',
   })
   return null
@@ -87,6 +89,16 @@ export default function Home() {
     )))
   }, [])
 
+  const updateLiveMatch = useCallback((message) => {
+    const scoreSnapshot = message?.score
+    if (!scoreSnapshot?.matchId) return
+    setLiveMatches((currentMatches) => currentMatches.map((match) => (
+      match.matchId === scoreSnapshot.matchId
+        ? { ...match, ...scoreSnapshot }
+        : match
+    )))
+  }, [])
+
   useEffect(() => {
     let active = true
     setMatchesLoading(true)
@@ -129,7 +141,7 @@ export default function Home() {
   useEffect(() => {
     const interval = window.setInterval(() => {
       setReloadKey((key) => key + 1)
-    }, 60000)
+    }, 10000)
     return () => window.clearInterval(interval)
   }, [])
 
@@ -167,7 +179,11 @@ export default function Home() {
 
   return (
     <div className="bg-slate-50">
-      <LiveMatchSubscriptions liveMatches={liveMatches} onBall={updateLiveScore} />
+      <LiveMatchSubscriptions
+        liveMatches={liveMatches}
+        onBall={updateLiveScore}
+        onMatchUpdate={updateLiveMatch}
+      />
       <div className="mx-auto max-w-7xl px-4 pb-14 pt-7 sm:px-6 sm:pt-10 lg:px-8">
         <section className="grid gap-8 overflow-hidden rounded-3xl bg-slate-950 px-6 py-9 text-white shadow-xl sm:px-10 sm:py-12 lg:grid-cols-[1.15fr_0.85fr] lg:items-center lg:px-14 lg:py-14">
           <div className="relative z-10">

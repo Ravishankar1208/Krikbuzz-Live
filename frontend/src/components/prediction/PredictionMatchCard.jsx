@@ -41,7 +41,7 @@ export default function PredictionMatchCard({ entry }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold uppercase tracking-wide text-emerald-800">
           <span className="h-2 w-2 rounded-full bg-emerald-500" />
-          {match.status}
+          {match.status} {match.matchId === 'demo' ? '· Demo' : ''}
         </span>
         <span className={`rounded-full px-3 py-1 text-xs font-bold ${statusStyle}`}>
           Predictions {statusLabel}

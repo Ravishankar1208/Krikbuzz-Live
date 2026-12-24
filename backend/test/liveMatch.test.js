@@ -26,6 +26,9 @@ socketModule.publishBall = (ball, match) => publishSpy(ball, match)
 const { createMatchBall, getMatch } = require('../src/controllers/matchController')
 const {
   DELIVERY_INTERVAL_MS,
+  DEMO_OVERS_PER_INNINGS,
+  COMPLETED_RESULT_GRACE_MS,
+  cleanupCompletedDemoData,
   createDemoDelivery,
   ensureDemoMatch,
   outcomeWeights,
@@ -198,11 +201,12 @@ test('wickets increment the innings and select the next batter', () => {
   assert.equal(result.ball.wicket.isWicket, true)
 })
 
-test('demo outcomes use documented weights and generate within the three-second interval', () => {
+test('demo outcomes use documented weights and generate once per second', () => {
   assert.equal(outcomeWeights.reduce((sum, item) => sum + item.weight, 0), 100)
   assert.equal(createDemoDelivery(() => 0).deliveryType, 'normal')
   assert.equal(createDemoDelivery(() => 0.97).deliveryType, 'no-ball')
-  assert.ok(DELIVERY_INTERVAL_MS <= 3000)
+  assert.equal(DELIVERY_INTERVAL_MS, 1000)
+  assert.equal(DEMO_OVERS_PER_INNINGS, 20)
 })
 
 test('demo simulator retries startup after another process holds its lease', async (context) => {
@@ -252,7 +256,7 @@ test('demo startup does not save an unchanged match document', async (context) =
     wicket: { isWicket: false },
   }
   const match = new Match({
-    ...createMatch({ oversPerInnings: 2 }),
+    ...createMatch({ oversPerInnings: 20 }),
     ...scoredDelivery.match,
     matchId: 'demo',
     lastBallSeq: 1,
@@ -281,6 +285,71 @@ test('demo startup does not save an unchanged match document', async (context) =
   await ensureDemoMatch()
   assert.equal(saveCount, 0)
   assert.equal(upsertOptions.timestamps, false)
+})
+
+test('completed demo data cleanup is scoped and creates a fresh demo cycle', async (context) => {
+  const originalMatchFindOne = Match.findOne
+  const originalMatchFindOneAndUpdate = Match.findOneAndUpdate
+  const originalBallDeleteMany = Ball.deleteMany
+  const originalCommentaryDeleteMany = CommentaryModel.deleteMany
+
+  const completed = new Match({
+    ...createMatch({
+      status: 'completed',
+      currentInnings: 2,
+      currentScore: 168,
+      legalBalls: 120,
+      overs: 20,
+      inningsScores: [
+        { innings: 1, battingTeamIndex: 0, runs: 167, wickets: 6, legalBalls: 120, overs: 20 },
+        { innings: 2, battingTeamIndex: 1, runs: 168, wickets: 4, legalBalls: 118, overs: 19.4 },
+      ],
+      winner: 'Away',
+      result: 'Away won by 6 wickets',
+    }),
+    matchId: 'demo',
+    lastBallSeq: 240,
+  })
+
+  let ballFilter
+  let commentaryFilter
+  let resetUpdate
+  Match.findOne = () => ({
+    lean: async () => completed.toObject(),
+  })
+  Ball.deleteMany = async (filter) => {
+    ballFilter = filter
+    return { acknowledged: true, deletedCount: 240 }
+  }
+  CommentaryModel.deleteMany = async (filter) => {
+    commentaryFilter = filter
+    return { acknowledged: true, deletedCount: 240 }
+  }
+  Match.findOneAndUpdate = async (_filter, update) => {
+    resetUpdate = update
+    completed.status = 'live'
+    completed.currentInnings = 1
+    completed.currentScore = 0
+    completed.legalBalls = 0
+    completed.wickets = 0
+    completed.lastBallSeq = 0
+    return completed
+  }
+
+  context.after(() => {
+    Match.findOne = originalMatchFindOne
+    Match.findOneAndUpdate = originalMatchFindOneAndUpdate
+    Ball.deleteMany = originalBallDeleteMany
+    CommentaryModel.deleteMany = originalCommentaryDeleteMany
+  })
+
+  assert.equal(await cleanupCompletedDemoData(completed), true)
+  assert.deepEqual(ballFilter, { matchId: 'demo' })
+  assert.deepEqual(commentaryFilter, { matchId: 'demo' })
+  assert.equal(resetUpdate.$set.status, 'live')
+  assert.equal(resetUpdate.$set.currentInnings, 1)
+  assert.equal(resetUpdate.$set.lastBallSeq, 240)
+  assert.equal(resetUpdate.$set.cycleNumber, 2)
 })
 
 test('completed demo matches restart as a live cycle without discarding innings summaries', async (context) => {
@@ -396,7 +465,7 @@ test('demo simulator persists a ball and score before publishing it', async (con
   assert.equal(persistedBalls[0].bowler, 'A1')
 })
 
-test('demo simulator rolls completed cycles into a live cycle and keeps delivering', async (context) => {
+test('demo simulator preserves a completed second innings before automatic cleanup', async (context) => {
   const originalMatchFindOne = Match.findOne
   const originalMatchFindOneAndUpdate = Match.findOneAndUpdate
   const originalBallFindOne = Ball.findOne
@@ -447,22 +516,63 @@ test('demo simulator rolls completed cycles into a live cycle and keeps deliveri
   })
 
   assert.equal(await runDemoDelivery(() => 0.31), true)
-  assert.equal(match.status, 'live')
-  assert.equal(match.currentInnings, 1)
-  assert.equal(match.currentScore, 0)
-  assert.equal(match.cycleNumber, 2)
-  assert.equal(match.cycleStartSeq, 2)
+  assert.equal(match.status, 'completed')
+  assert.equal(match.currentInnings, 2)
+  assert.equal(match.currentScore, 20)
+  assert.equal(match.cycleNumber, 1)
   assert.equal(match.inningsScores.length, 2)
   assert.equal(persistedBalls[0].innings, 2)
+  assert.equal(match.result, 'Away won by 10 wickets')
+})
 
-  assert.equal(await runDemoDelivery(() => 0.31), true)
-  assert.equal(match.status, 'live')
-  assert.equal(match.currentScore, 1)
-  assert.equal(match.lastBallSeq, 2)
-  assert.equal(persistedBalls[1].innings, 1)
-  assert.equal(persistedBalls[1].cycleNumber, 2)
-  assert.equal(persistedBalls[1].overNumber, 1)
-  assert.equal(persistedBalls[1].ballNumber, 1)
+test('demo ball write failure is rolled back and is not broadcast', async (context) => {
+  const originalMatchFindOne = Match.findOne
+  const originalBallFindOne = Ball.findOne
+  const originalBallSave = Ball.prototype.save
+  const originalBallDeleteOne = Ball.deleteOne
+  const originalMatchFindOneAndUpdate = Match.findOneAndUpdate
+  const match = new Match({
+    ...createMatch(),
+    matchId: 'demo',
+    lastBallSeq: 10,
+  })
+
+  Match.findOne = async () => match
+  Ball.findOne = () => ({
+    sort() { return this },
+    select() { return this },
+    lean: async () => ({ seq: 10 }),
+  })
+  Ball.prototype.save = async function saveStub() {
+    await this.validate()
+    return this
+  }
+  let deleted = false
+  Ball.deleteOne = async (filter) => {
+    deleted = Boolean(filter._id)
+    return { deletedCount: 1 }
+  }
+  Match.findOneAndUpdate = async () => {
+    throw new Error('temporary match update failure')
+  }
+  let published = false
+  publishSpy = () => { published = true }
+
+  context.after(() => {
+    Match.findOne = originalMatchFindOne
+    Ball.findOne = originalBallFindOne
+    Ball.prototype.save = originalBallSave
+    Ball.deleteOne = originalBallDeleteOne
+    Match.findOneAndUpdate = originalMatchFindOneAndUpdate
+    publishSpy = () => {}
+  })
+
+  await assert.rejects(
+    runDemoDelivery(() => 0.31),
+    (error) => error.ballPersisted === true
+  )
+  assert.equal(deleted, true)
+  assert.equal(published, false)
 })
 
 test('match details are returned by matchId and missing matches return 404', async (context) => {
