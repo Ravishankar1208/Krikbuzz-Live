@@ -9,6 +9,7 @@ function rejectUpgrade(socket, statusCode, message) {
 
   const statusText = {
     400: 'Bad Request',
+    401: 'Unauthorized',
     404: 'Not Found',
     500: 'Internal Server Error',
   }[statusCode] || 'Internal Server Error'

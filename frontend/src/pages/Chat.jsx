@@ -94,7 +94,7 @@ export default function Chat() {
             <h2 className="text-lg font-bold text-slate-900">Unable to load chat</h2>
             <p className="mt-2 text-sm text-rose-700">{error}</p>
             <Link
-              to="/matches/demo"
+              to="/"
               className="mt-4 inline-flex rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
             >
               Open live match

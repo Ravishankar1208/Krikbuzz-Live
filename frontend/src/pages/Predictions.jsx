@@ -48,11 +48,21 @@ export default function Predictions() {
     }
   }, [authLoading, id, user])
 
-  const handleDelivery = useCallback((ball) => {
+  const handleDelivery = useCallback((ball, scoreSnapshot) => {
     setDeliveryError('')
+    const inningsEnded = (
+      Number.isSafeInteger(scoreSnapshot?.currentInnings) &&
+      scoreSnapshot.currentInnings !== ball.innings
+    )
+    const matchEnded = scoreSnapshot?.status === 'completed' ||
+      (Number.isSafeInteger(scoreSnapshot?.cycleNumber) &&
+        Number.isSafeInteger(ball.cycleNumber) &&
+        scoreSnapshot.cycleNumber > ball.cycleNumber)
     if (
       ball.ballNumber === 6 &&
       !['wide', 'no-ball'].includes(ball.deliveryType)
+      || inningsEnded
+      || matchEnded
     ) {
       window.clearTimeout(refreshTimerRef.current)
       refreshTimerRef.current = window.setTimeout(() => {
@@ -355,7 +365,7 @@ export default function Predictions() {
             )}
 
             {formError && (
-              <p className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
+              <p id="prediction-form-error" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
                 {formError}
               </p>
             )}
@@ -381,6 +391,7 @@ export default function Predictions() {
                   existingPrediction={existingPrediction}
                   isAuthenticated={Boolean(user)}
                   isSubmitting={isSubmitting}
+                  formError={formError}
                 />
                 <PredictionResult
                   confirmation={confirmation}

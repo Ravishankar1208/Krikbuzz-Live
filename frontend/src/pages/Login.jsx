@@ -56,7 +56,7 @@ export default function Login() {
             Welcome back
           </p>
           <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-950">
-            Sign in to <span className="text-emerald-500">Krikbuzz Live</span>
+            Sign in to <span className="text-emerald-600">Krikbuzz Live</span>
           </h1>
           <p className="mt-3 text-sm leading-6 text-slate-500">
             Sign in to stay connected with every matchday moment.
@@ -70,6 +70,7 @@ export default function Login() {
             </label>
             <input
               id="login-email"
+              aria-describedby={errorMessage ? 'login-error' : undefined}
               name="email"
               type="email"
               autoComplete="email"
@@ -87,6 +88,7 @@ export default function Login() {
             <div className="mt-2 flex rounded-xl border border-slate-300 focus-within:border-blue-600 focus-within:ring-4 focus-within:ring-blue-100">
               <input
                 id="login-password"
+                aria-describedby={errorMessage ? 'login-error' : undefined}
                 name="password"
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="current-password"
@@ -107,7 +109,7 @@ export default function Login() {
           </div>
 
           {errorMessage && (
-            <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
+            <p id="login-error" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
               {errorMessage}
             </p>
           )}

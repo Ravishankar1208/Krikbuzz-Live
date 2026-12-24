@@ -49,6 +49,7 @@ export default function MessageList({
       ref={listRef}
       onScroll={updateScrollPosition}
       className="flex h-80 min-h-56 flex-col gap-3 overflow-y-auto overscroll-contain px-4 py-4 sm:h-96 sm:px-6"
+      role="region"
       aria-label="Match chat messages"
     >
       {hasOlder && (
@@ -71,7 +72,14 @@ export default function MessageList({
           No messages yet. Start the conversation with other fans.
         </p>
       ) : (
-        <ol className="mt-auto flex flex-col gap-3">
+        <ol
+          className="mt-auto flex flex-col gap-3"
+          role="log"
+          aria-label="Live chat messages"
+          aria-live="polite"
+          aria-relevant="additions"
+          aria-atomic="false"
+        >
           {messages.map((message) => (
             <ChatMessage
               key={message._id}

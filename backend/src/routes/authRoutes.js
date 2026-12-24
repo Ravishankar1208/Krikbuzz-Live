@@ -24,6 +24,12 @@ function createLimiter(limit, message) {
 }
 
 router.post(
+  '/signup',
+  createLimiter(5, 'Too many verification requests. Please try again later.'),
+  sendSignupOtp
+)
+
+router.post(
   '/send-signup-otp',
   createLimiter(5, 'Too many verification requests. Please try again later.'),
   sendSignupOtp

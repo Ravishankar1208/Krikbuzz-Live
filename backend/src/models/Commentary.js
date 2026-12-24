@@ -46,9 +46,15 @@ const commentarySchema = new mongoose.Schema(
     },
     source: {
       type: String,
-      enum: ['rule-based'],
+      enum: ['rule-based', 'ai'],
       default: 'rule-based',
       required: true,
+    },
+    attempts: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 3,
     },
   },
   { timestamps: true }

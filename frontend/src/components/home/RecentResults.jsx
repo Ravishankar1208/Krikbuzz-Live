@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
+import { formatMatchDate } from '../../utils/matchDate.js'
 
-export default function RecentResults({ results = [] }) {
+export default function RecentResults({ results = [], isLoading = false, error = '' }) {
   return (
     <section className="mt-12" aria-labelledby="recent-results-heading">
       <div>
@@ -15,19 +16,39 @@ export default function RecentResults({ results = [] }) {
         </h2>
       </div>
 
-      {results.length > 0 ? (
+      {isLoading ? (
+        <p className="mt-5 rounded-xl border border-slate-200 bg-white px-4 py-6 text-center text-sm text-slate-600" role="status">
+          Loading recent results…
+        </p>
+      ) : error ? (
+        <p className="mt-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Recent results are unavailable while the match service is offline.
+        </p>
+      ) : results.length > 0 ? (
         <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {results.map((result, index) => {
             const teams = result.teams || []
-            const matchPath = `/matches/${result.matchId || result.id || 'demo'}`
+            const matchPath = result.matchId
+              ? `/matches/${encodeURIComponent(result.matchId)}`
+              : '/'
+            const date = result.startingAt || result.date
+            const formattedDate = formatMatchDate(date)
+            const scoresByTeam = (result.inningsScores || []).reduce((scores, innings) => {
+              scores[innings.battingTeamIndex] = {
+                runs: innings.runs,
+                wickets: innings.wickets,
+                overs: innings.overs,
+              }
+              return scores
+            }, {})
 
             return (
               <article
                 key={result.id || index}
                 className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
               >
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                  {result.date || 'Date unavailable'}
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                  {formattedDate} · Completed
                 </p>
                 <div className="mt-4 space-y-2">
                   {teams.map((team, teamIndex) => (
@@ -39,13 +60,20 @@ export default function RecentResults({ results = [] }) {
                         {team.name || 'Team details unavailable'}
                       </span>
                       <span className="font-bold text-slate-900">
-                        {team.score ?? '—'}
+                        {scoresByTeam[teamIndex]
+                          ? `${scoresByTeam[teamIndex].runs}/${scoresByTeam[teamIndex].wickets} (${scoresByTeam[teamIndex].overs} ov)`
+                          : '—'}
                       </span>
                     </div>
                   ))}
                 </div>
-                {result.summary && (
-                  <p className="mt-4 text-sm text-slate-500">{result.summary}</p>
+                <p className="mt-4 text-sm font-semibold text-slate-700">
+                  {result.result || 'Match completed'}
+                </p>
+                {result.winner && (
+                  <p className="mt-1 text-xs font-medium text-emerald-700">
+                    Winner: {result.winner}
+                  </p>
                 )}
                 <Link
                   to={matchPath}

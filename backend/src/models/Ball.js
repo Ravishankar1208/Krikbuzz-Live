@@ -66,6 +66,11 @@ const ballSchema = new mongoose.Schema(
         message: 'Sequence number must be an integer.',
       },
     },
+    providerDeliveryId: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     overIndex: {
       type: Number,
       min: 0,
@@ -88,6 +93,11 @@ const ballSchema = new mongoose.Schema(
       required: true,
       min: 1,
       max: 4,
+    },
+    providerInningsId: {
+      type: String,
+      trim: true,
+      default: null,
     },
     overNumber: {
       type: Number,
@@ -146,6 +156,13 @@ const ballSchema = new mongoose.Schema(
 );
 
 ballSchema.index({ matchId: 1, seq: 1 }, { unique: true });
+ballSchema.index(
+  { matchId: 1, providerDeliveryId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { providerDeliveryId: { $type: 'string' } },
+  }
+);
 ballSchema.index({
   matchId: 1,
   cycleNumber: 1,

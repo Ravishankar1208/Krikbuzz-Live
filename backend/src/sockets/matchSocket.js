@@ -9,6 +9,7 @@ const User = require('../models/User')
 const { COOKIE_NAME } = require('../utils/generateToken')
 
 const clientsByMatch = new Map()
+const leaderboardClients = new Set()
 const publishedChatEvents = new Map()
 const MAX_PUBLISHED_CHAT_EVENTS = 10_000
 
@@ -82,15 +83,6 @@ async function validateMatchConnection(requestUrl, headers = {}) {
     throw createConnectionError(404, 'WebSocket endpoint not found.')
   }
 
-  const matchIds = url.searchParams.getAll('matchId')
-  if (
-    matchIds.length !== 1 ||
-    !matchIds[0] ||
-    matchIds[0].trim() !== matchIds[0]
-  ) {
-    throw createConnectionError(400, 'A valid matchId is required.')
-  }
-
   const sinceValues = url.searchParams.getAll('since')
   if (sinceValues.length > 1) {
     throw createConnectionError(400, 'since must be a non-negative integer.')
@@ -115,12 +107,42 @@ async function validateMatchConnection(requestUrl, headers = {}) {
   const channels = channelValues.length === 0
     ? ['match']
     : channelValues[0].split(',')
+  const isLeaderboardChannel =
+    channels.length === 1 && channels[0] === 'leaderboard'
   if (
     channels.length === 0 ||
-    channels.some((channel) => !['match', 'chat'].includes(channel)) ||
+    channels.some((channel) => !['match', 'chat', 'leaderboard'].includes(channel)) ||
+    (channels.includes('leaderboard') && !isLeaderboardChannel) ||
     new Set(channels).size !== channels.length
   ) {
-    throw createConnectionError(400, 'channels must contain match and/or chat.')
+    throw createConnectionError(400, 'channels must contain match, chat, or leaderboard.')
+  }
+
+  const matchIds = url.searchParams.getAll('matchId')
+  if (isLeaderboardChannel) {
+    if (matchIds.length !== 0) {
+      throw createConnectionError(400, 'The leaderboard channel does not accept a matchId.')
+    }
+
+    const user = await authenticateSocket(headers.cookie, headers.authorization)
+    if (!user) {
+      throw createConnectionError(401, 'Authentication is required for leaderboard updates.')
+    }
+    return {
+      matchId: null,
+      since,
+      channels,
+      userId: user.userId,
+      userRole: user.role,
+    }
+  }
+
+  if (
+    matchIds.length !== 1 ||
+    !matchIds[0] ||
+    matchIds[0].trim() !== matchIds[0]
+  ) {
+    throw createConnectionError(400, 'A valid matchId is required.')
   }
 
   const matchExists = await Match.exists({ matchId: matchIds[0] })
@@ -146,12 +168,16 @@ function removeClient(clientState) {
   clientState.pendingCommentary.clear()
   clientState.pendingChat.clear()
 
-  const clients = clientsByMatch.get(clientState.matchId)
-  if (!clients) return
+  if (clientState.matchId === null) {
+    leaderboardClients.delete(clientState)
+  } else {
+    const clients = clientsByMatch.get(clientState.matchId)
+    if (!clients) return
 
-  clients.delete(clientState)
-  if (clients.size === 0) {
-    clientsByMatch.delete(clientState.matchId)
+    clients.delete(clientState)
+    if (clients.size === 0) {
+      clientsByMatch.delete(clientState.matchId)
+    }
   }
 }
 
@@ -223,11 +249,12 @@ function createScoreSnapshot(match) {
     .map((field) => [field, source[field]]))
 }
 
-function createBallEvent(ball, match) {
+function createBallEvent(ball, match, publishedAtMs = null) {
   const event = {
     type: 'ball',
     seq: ball.seq,
     ball,
+    ...(Number.isSafeInteger(publishedAtMs) ? { publishedAtMs } : {}),
   }
   const score = createScoreSnapshot(match)
   if (score) event.score = score
@@ -250,12 +277,10 @@ function createCommentaryEvent(commentary) {
 }
 
 async function replayBalls(clientState, since) {
+  const replayFilter = { matchId: clientState.matchId, seq: { $gt: since } }
   const [balls, commentary] = clientState.channels.has('match')
     ? await Promise.all([
-        Ball.find({
-          matchId: clientState.matchId,
-          seq: { $gt: since },
-        })
+        Ball.find(replayFilter)
           .sort({ seq: 1 })
           .lean(),
         Commentary.find({
@@ -272,7 +297,7 @@ async function replayBalls(clientState, since) {
   const eventsBySeq = new Map()
   for (const ball of balls) {
     if (Number.isSafeInteger(ball.seq) && ball.seq > since) {
-      eventsBySeq.set(ball.seq, createBallEvent(ball))
+      eventsBySeq.set(ball.seq, createBallEvent(ball, null))
     }
   }
   for (const [seq, event] of clientState.pending) {
@@ -319,6 +344,7 @@ async function replayBalls(clientState, since) {
 function handleMatchConnection(socket, {
   matchId,
   since,
+  cycleNumber = 1,
   channels = ['match'],
   userId = null,
   userRole = null,
@@ -326,6 +352,7 @@ function handleMatchConnection(socket, {
   const clientState = {
     socket,
     matchId,
+    cycleNumber,
     userId,
     userRole,
     channels: new Set(channels),
@@ -337,12 +364,16 @@ function handleMatchConnection(socket, {
     active: true,
   }
 
-  let clients = clientsByMatch.get(matchId)
-  if (!clients) {
-    clients = new Set()
-    clientsByMatch.set(matchId, clients)
+  if (matchId === null) {
+    leaderboardClients.add(clientState)
+  } else {
+    let clients = clientsByMatch.get(matchId)
+    if (!clients) {
+      clients = new Set()
+      clientsByMatch.set(matchId, clients)
+    }
+    clients.add(clientState)
   }
-  clients.add(clientState)
 
   socket.on('close', () => removeClient(clientState))
   socket.on('error', () => removeClient(clientState))
@@ -377,7 +408,7 @@ function publishBall(ball, match) {
   const clients = clientsByMatch.get(ball.matchId)
   if (!clients) return 0
 
-  const event = createBallEvent(ball, match)
+  const event = createBallEvent(ball, match, Date.now())
   let recipientCount = 0
 
   for (const clientState of clients) {
@@ -392,6 +423,38 @@ function publishBall(ball, match) {
     }
   }
 
+  return recipientCount
+}
+
+function publishMatchUpdate(match) {
+  if (!match || typeof match.matchId !== 'string' || !match.matchId) {
+    throw new TypeError('Published match update requires a valid matchId.')
+  }
+
+  const clients = clientsByMatch.get(match.matchId)
+  if (!clients) return 0
+  const json = JSON.stringify({
+    type: 'match.update',
+    matchId: match.matchId,
+    seq: match.lastBallSeq || 0,
+    score: {
+      matchId: match.matchId,
+      lastBallSeq: match.lastBallSeq || 0,
+      status: match.status,
+      currentInnings: match.currentInnings,
+      currentScore: match.currentScore,
+      legalBalls: match.legalBalls,
+      wickets: match.wickets,
+      overs: match.overs,
+      currentRunRate: match.currentRunRate,
+    },
+  })
+  let recipientCount = 0
+  for (const clientState of clients) {
+    if (clientState.active && clientState.channels.has('match') && sendJson(clientState, json)) {
+      recipientCount += 1
+    }
+  }
   return recipientCount
 }
 
@@ -468,10 +531,41 @@ function publishChatMessage(message, type = 'chat.message') {
   return recipientCount
 }
 
+function publishLeaderboardUpdate(identity) {
+  if (
+    !identity ||
+    typeof identity.matchId !== 'string' ||
+    !identity.matchId ||
+    identity.matchId.trim() !== identity.matchId ||
+    !Number.isSafeInteger(identity.cycleNumber) ||
+    !Number.isSafeInteger(identity.innings) ||
+    !Number.isSafeInteger(identity.overNumber)
+  ) {
+    throw new TypeError('Leaderboard updates require a valid scored-over identity.')
+  }
+
+  const json = JSON.stringify({
+    type: 'leaderboard.updated',
+    matchId: identity.matchId,
+    cycleNumber: identity.cycleNumber,
+    innings: identity.innings,
+    overNumber: identity.overNumber,
+  })
+  let recipientCount = 0
+  for (const clientState of leaderboardClients) {
+    if (clientState.active && sendJson(clientState, json)) {
+      recipientCount += 1
+    }
+  }
+  return recipientCount
+}
+
 module.exports = {
   handleMatchConnection,
   publishBall,
+  publishMatchUpdate,
   publishChatMessage,
   publishCommentary,
+  publishLeaderboardUpdate,
   validateMatchConnection,
 }

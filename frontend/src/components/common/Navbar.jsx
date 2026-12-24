@@ -1,22 +1,87 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext.jsx'
+import api from '../../services/api.js'
 
 const navigationLinks = [
   { label: 'Home', to: '/', section: '/' },
-  { label: 'Matches', to: '/matches/demo', section: '/matches/' },
+  { label: 'Matches', to: '/matches', section: '/matches' },
   { label: 'Predictions', to: '/predictions/overview', section: '/predictions/' },
   { label: 'Leaderboard', to: '/leaderboard/overall', section: '/leaderboard/' },
   { label: 'Fan Chat', to: '/chat/demo', section: '/chat/' },
-  { label: 'Ask AI', to: '/ask/match', section: '/ask/' },
+  { label: 'Ask AI', to: '/ask/demo', section: '/ask/' },
+  { label: 'Admin', to: '/admin', section: '/admin' },
   { label: 'Login', to: '/login', section: '/login', isButton: true },
 ]
 
 export default function Navbar() {
   const [isMenuOpen, setIsMenuOpen] = useState(false)
   const [logoutError, setLogoutError] = useState('')
+  const [preferredMatchId, setPreferredMatchId] = useState(null)
+  const [searchTerm, setSearchTerm] = useState('')
+  const [searchResults, setSearchResults] = useState([])
+  const [searchLoading, setSearchLoading] = useState(false)
   const { pathname } = useLocation()
   const { user, isLoading, logout } = useAuth()
+
+  useEffect(() => {
+    let active = true
+    api.get('/matches', { params: { limit: 1, page: 1 } })
+      .then(({ data }) => {
+        if (!active) return
+        const firstMatch = Array.isArray(data.matches) ? data.matches[0] : null
+        setPreferredMatchId(firstMatch?.matchId || null)
+      })
+      .catch(() => {
+        if (active) setPreferredMatchId(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    const term = searchTerm.trim()
+    if (term.length < 2) {
+      setSearchResults([])
+      setSearchLoading(false)
+      return undefined
+    }
+
+    let active = true
+    setSearchLoading(true)
+    const timer = window.setTimeout(() => {
+      api.get('/matches', { params: { search: term, limit: 5, page: 1 } })
+        .then(({ data }) => {
+          if (active) setSearchResults(Array.isArray(data.matches) ? data.matches : [])
+        })
+        .catch(() => {
+          if (active) setSearchResults([])
+        })
+        .finally(() => {
+          if (active) setSearchLoading(false)
+        })
+    }, 300)
+
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [searchTerm])
+
+  const dynamicNavigationLinks = preferredMatchId
+    ? navigationLinks.map((link) => {
+        if (link.label === 'Predictions') return { ...link, to: `/predictions/${preferredMatchId}` }
+        if (link.label === 'Leaderboard') return { ...link, to: `/leaderboard/${preferredMatchId}` }
+        if (link.label === 'Fan Chat') return { ...link, to: `/chat/${preferredMatchId}` }
+        if (link.label === 'Ask AI') return { ...link, to: `/ask/${preferredMatchId}` }
+        return link
+      })
+    : navigationLinks.map((link) => (
+        ['Predictions', 'Leaderboard', 'Fan Chat', 'Ask AI'].includes(link.label)
+          ? { ...link, to: '/' }
+          : link
+      ))
 
   function isLinkActive(link) {
     if (link.section === '/') {
@@ -78,6 +143,50 @@ export default function Navbar() {
           </span>
         </Link>
 
+        <div className="relative order-3 w-full md:order-none md:w-72">
+          <label htmlFor="navbar-match-search" className="sr-only">Search matches</label>
+          <input
+            id="navbar-match-search"
+            type="search"
+            value={searchTerm}
+            onChange={(event) => setSearchTerm(event.target.value)}
+            placeholder="Search teams or series"
+            className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-sm text-white outline-none placeholder:text-slate-400 focus:border-emerald-300"
+          />
+          {searchTerm.trim().length >= 2 && (
+            <div className="absolute inset-x-0 top-full z-30 mt-2 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+              {searchLoading ? (
+                <p className="px-4 py-3 text-sm text-slate-500" role="status">Searching…</p>
+              ) : searchResults.length > 0 ? (
+                <ul>
+                  {searchResults.map((match) => (
+                    <li key={match.matchId}>
+                      <Link
+                        to={`/matches/${encodeURIComponent(match.matchId)}`}
+                        onClick={() => {
+                          setSearchTerm('')
+                          setSearchResults([])
+                          closeMenu()
+                        }}
+                        className="block px-4 py-3 text-slate-900 hover:bg-slate-50"
+                      >
+                        <span className="block text-sm font-semibold">
+                          {(match.teams || []).map((team) => team.name).filter(Boolean).join(' vs ') || 'Match'}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-slate-500">
+                          {[match.tournament || match.seriesName, match.status].filter(Boolean).join(' · ')}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="px-4 py-3 text-sm text-slate-500">No matching matches</p>
+              )}
+            </div>
+          )}
+        </div>
+
         <button
           type="button"
           className="rounded-lg border border-white/15 px-3 py-2 text-sm font-medium text-slate-200 hover:bg-white/5 md:hidden"
@@ -94,7 +203,9 @@ export default function Navbar() {
           className={`${isMenuOpen ? 'block' : 'hidden'} absolute inset-x-0 top-full border-b border-white/10 bg-slate-950 px-4 pb-4 md:static md:block md:border-0 md:bg-transparent md:p-0`}
         >
           <ul className="flex flex-col gap-1 md:flex-row md:items-center">
-            {navigationLinks.map((link) => (
+            {dynamicNavigationLinks
+              .filter((link) => link.label !== 'Admin' || user?.role === 'admin')
+              .map((link) => (
               <li key={link.label}>
                 {link.label === 'Login' && isLoading ? (
                   <span className="block px-3 py-2 text-sm text-slate-400" role="status">
@@ -124,7 +235,7 @@ export default function Navbar() {
                   </Link>
                 )}
               </li>
-            ))}
+              ))}
           </ul>
           {logoutError && (
             <p className="mt-2 text-sm text-red-300" role="alert">

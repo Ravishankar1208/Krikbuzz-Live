@@ -68,8 +68,9 @@ export function getInningsLabel(innings) {
 
 export function getPredictionStatusLabel(status) {
   return {
-    pending: 'Pending',
+    pending: 'Result pending',
     locked: 'Locked',
     scored: 'Scored',
+    unavailable: 'Result unavailable',
   }[status] || status || 'Unknown'
 }

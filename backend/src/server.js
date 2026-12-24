@@ -6,7 +6,8 @@ require('dotenv').config({ path: path.resolve(__dirname, '../.env') })
 const app = require('./app')
 const connectDB = require('./config/db')
 const configureWebSocketServer = require('./config/socket')
-const { startDemoSimulator } = require('./services/demoSimulator')
+const { startDemoSimulator, stopDemoSimulator } = require('./services/demoSimulator')
+const { startSportmonksSync, stopSportmonksSync } = require('./services/sportmonksSyncService')
 const { recoverCompletedPredictions } = require('./services/predictionService')
 const { verifyEmailConfiguration } = require('./services/emailService')
 
@@ -43,6 +44,40 @@ function validateStartupConfig() {
   }
 }
 
+function getIndexName(message) {
+  const explicitName = message.match(/name:\s*"([^"]+)"/i)
+  if (explicitName) return explicitName[1]
+
+  const duplicateIndex = message.match(/index:\s*([^\s,]+)\s+dup key/i)
+  return duplicateIndex ? duplicateIndex[1] : null
+}
+
+function logStartupFailure(error) {
+  if (error.name === 'IndexInitializationError') {
+    const mongoError = error.originalError || error
+    const originalMessage = String(mongoError.message || error.message)
+    const safeMessage = originalMessage.replace(
+      /dup key:\s*\{[^}]*\}/gi,
+      'dup key: { <redacted> }'
+    )
+    const diagnostics = {
+      model: error.modelName || null,
+      collection: error.collectionName || null,
+      code: mongoError.code || error.code || null,
+      codeName: mongoError.codeName || error.codeName || null,
+      indexName: mongoError.indexName || getIndexName(originalMessage),
+      keyFields: mongoError.keyPattern ? Object.keys(mongoError.keyPattern) : null,
+      message: safeMessage,
+    }
+
+    console.error(`[MongoDB] index initialization failed: ${JSON.stringify(diagnostics)}`)
+    console.error('Unable to start server: MongoDB indexes could not be initialized.')
+    return
+  }
+
+  console.error(`Unable to start server: ${error.message}`)
+}
+
 async function startServer() {
   validateStartupConfig()
   await connectDB()
@@ -50,7 +85,27 @@ async function startServer() {
   if (predictionRecovery.scored > 0) {
     console.log(`[Predictions] recovered ${predictionRecovery.scored} completed predictions`)
   }
-  await startDemoSimulator()
+  if (predictionRecovery.unavailable > 0) {
+    console.log(`[Predictions] finalized ${predictionRecovery.unavailable} unavailable predictions`)
+  }
+  const matchDataMode = String(process.env.MATCH_DATA_MODE || 'demo').trim().toLowerCase()
+  if (matchDataMode === 'real') {
+    if (!process.env.SPORTMONKS_API_TOKEN) {
+      throw new Error('MATCH_DATA_MODE=real requires SPORTMONKS_API_TOKEN')
+    }
+    try {
+      await startSportmonksSync()
+    } catch (error) {
+      console.error(
+        `[Sportmonks] initial sync unavailable: ${error.message || 'Provider unavailable'}`
+      )
+    }
+    await startDemoSimulator()
+  } else if (matchDataMode === 'demo') {
+    await startDemoSimulator()
+  } else {
+    throw new Error('MATCH_DATA_MODE must be either "demo" or "real"')
+  }
 
   if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
     try {
@@ -69,6 +124,22 @@ async function startServer() {
 }
 
 startServer().catch((error) => {
-  console.error(`Unable to start server: ${error.message}`)
+  logStartupFailure(error)
   process.exitCode = 1
 })
+
+let shutdownStarted = false
+async function shutdown(signal) {
+  if (shutdownStarted) return
+  shutdownStarted = true
+  console.log(`[Server] received ${signal}; shutting down`)
+  await stopSportmonksSync()
+  await stopDemoSimulator()
+  server.close(() => {
+    process.exit(0)
+  })
+  setTimeout(() => process.exit(1), 5000).unref()
+}
+
+process.once('SIGTERM', () => void shutdown('SIGTERM'))
+process.once('SIGINT', () => void shutdown('SIGINT'))

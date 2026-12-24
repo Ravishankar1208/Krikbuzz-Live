@@ -21,8 +21,8 @@ const userSchema = new mongoose.Schema({
   },
   role: {
     type: String,
-    enum: ['user', 'admin'],
-    default: 'user'
+    enum: ['fan', 'admin'],
+    default: 'fan'
   },
   isEmailVerified: {
     type: Boolean,
@@ -58,7 +58,7 @@ userSchema.statics.createVerified = async function createVerified({ name, email,
   const user = new this({
     name,
     email,
-    role: 'user',
+    role: 'fan',
     isEmailVerified: true
   })
   user.setPasswordHash(passwordHash)

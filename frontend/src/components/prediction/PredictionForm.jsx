@@ -13,6 +13,7 @@ export default function PredictionForm({
   existingPrediction,
   isAuthenticated,
   isSubmitting,
+  formError,
 }) {
   const maximumOvers = Math.max(1, match?.oversPerInnings || 20)
   const isLocked = targetStatus === 'locked'
@@ -60,6 +61,7 @@ export default function PredictionForm({
             </label>
             <select
               id="prediction-innings"
+              aria-describedby={formError ? 'prediction-form-error' : undefined}
               value={selectedInnings}
               onChange={(event) => onInningsChange(Number(event.target.value))}
               disabled={isSubmitting}
@@ -81,6 +83,7 @@ export default function PredictionForm({
             </label>
             <select
               id="prediction-over"
+              aria-describedby={formError ? 'prediction-form-error' : undefined}
               value={selectedOver}
               onChange={(event) => onOverChange(Number(event.target.value))}
               disabled={isSubmitting}
@@ -93,7 +96,7 @@ export default function PredictionForm({
           </div>
         </div>
 
-        <fieldset>
+        <fieldset aria-describedby={formError ? 'prediction-form-error' : undefined}>
           <legend className="text-sm font-semibold text-slate-700">
             How many runs will be scored?
           </legend>
@@ -149,7 +152,7 @@ export default function PredictionForm({
         <button
           type="submit"
           disabled={!canSubmit}
-          className="inline-flex w-full items-center justify-center rounded-xl bg-[#2563EB] px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+          className="inline-flex w-full items-center justify-center rounded-xl bg-[#2563EB] px-4 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-700"
         >
           {isSubmitting ? 'Submitting…' : 'Submit prediction'}
         </button>

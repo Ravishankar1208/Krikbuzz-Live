@@ -27,6 +27,8 @@ export default function useSocket({
   onBall,
   onCommentary,
   onChatMessage,
+  onLeaderboardUpdate,
+  onMatchUpdate,
   onOpen,
   enabled = true,
   channels = DEFAULT_CHANNELS,
@@ -35,6 +37,8 @@ export default function useSocket({
   const onBallRef = useRef(onBall)
   const onCommentaryRef = useRef(onCommentary)
   const onChatMessageRef = useRef(onChatMessage)
+  const onLeaderboardUpdateRef = useRef(onLeaderboardUpdate)
+  const onMatchUpdateRef = useRef(onMatchUpdate)
   const onOpenRef = useRef(onOpen)
   const latestSeqRef = useRef(since)
   const matchIdRef = useRef(matchId)
@@ -52,6 +56,14 @@ export default function useSocket({
   }, [onChatMessage])
 
   useEffect(() => {
+    onLeaderboardUpdateRef.current = onLeaderboardUpdate
+  }, [onLeaderboardUpdate])
+
+  useEffect(() => {
+    onMatchUpdateRef.current = onMatchUpdate
+  }, [onMatchUpdate])
+
+  useEffect(() => {
     onOpenRef.current = onOpen
   }, [onOpen])
 
@@ -67,7 +79,7 @@ export default function useSocket({
   const channelKey = channels.join(',')
 
   useEffect(() => {
-    if (!enabled || !matchId) {
+    if (!enabled || (!matchId && !channels.includes('leaderboard'))) {
       setStatus('disconnected')
       return undefined
     }
@@ -104,6 +116,14 @@ export default function useSocket({
           if (message.message?.matchId === matchId) {
             onChatMessageRef.current?.(message.message)
           }
+          return
+        }
+        if (message.type === 'leaderboard.updated') {
+          onLeaderboardUpdateRef.current?.(message)
+          return
+        }
+        if (message.type === 'match.update' && message.matchId === matchId) {
+          onMatchUpdateRef.current?.(message)
           return
         }
 

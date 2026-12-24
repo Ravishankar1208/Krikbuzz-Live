@@ -157,9 +157,9 @@ export default function Signup() {
           </p>
           <h1 className="mt-2 text-3xl font-black tracking-tight text-slate-950">
             {step === 'details' ? (
-              <>Create your <span className="text-emerald-500">Krikbuzz Live</span> account</>
+              <>Create your <span className="text-emerald-600">Krikbuzz Live</span> account</>
             ) : (
-              <>Verify your <span className="text-emerald-500">email</span></>
+              <>Verify your <span className="text-emerald-600">email</span></>
             )}
           </h1>
           <p className="mt-3 text-sm leading-6 text-slate-500">
@@ -177,6 +177,7 @@ export default function Signup() {
               </label>
               <input
                 id="signup-name"
+                aria-describedby={errorMessage ? 'signup-error' : undefined}
                 name="name"
                 type="text"
                 autoComplete="name"
@@ -193,6 +194,7 @@ export default function Signup() {
               </label>
               <input
                 id="signup-email"
+                aria-describedby={errorMessage ? 'signup-error' : undefined}
                 name="email"
                 type="email"
                 autoComplete="email"
@@ -210,6 +212,7 @@ export default function Signup() {
               <div className="mt-2 flex rounded-xl border border-slate-300 focus-within:border-blue-600 focus-within:ring-4 focus-within:ring-blue-100">
                 <input
                   id="signup-password"
+                  aria-describedby={errorMessage ? 'signup-error' : undefined}
                   name="password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="new-password"
@@ -238,6 +241,7 @@ export default function Signup() {
               </label>
               <input
                 id="signup-confirm-password"
+                aria-describedby={errorMessage ? 'signup-error' : undefined}
                 name="confirmPassword"
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="new-password"
@@ -249,7 +253,7 @@ export default function Signup() {
             </div>
 
             {errorMessage && (
-              <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
+              <p id="signup-error" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
                 {errorMessage}
               </p>
             )}
@@ -270,6 +274,7 @@ export default function Signup() {
               </label>
               <input
                 id="signup-otp"
+                aria-describedby={errorMessage ? 'signup-error' : undefined}
                 name="otp"
                 type="text"
                 inputMode="numeric"
@@ -288,7 +293,7 @@ export default function Signup() {
             </p>
 
             {errorMessage && (
-              <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
+              <p id="signup-error" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
                 {errorMessage}
               </p>
             )}

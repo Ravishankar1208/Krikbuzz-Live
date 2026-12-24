@@ -32,8 +32,28 @@ export default function MatchPage() {
   const [scoreError, setScoreError] = useState('')
   const [commentaryError, setCommentaryError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
+  const [selectedInnings, setSelectedInnings] = useState(null)
   const chatHandlersRef = useRef(null)
   const latestSeq = balls.reduce((latest, ball) => Math.max(latest, ball.seq || 0), 0)
+
+  useEffect(() => {
+    if (!match) return
+    const innings = (match.inningsScores || [])
+      .map((item) => item.innings)
+      .filter(Number.isInteger)
+      .sort((left, right) => left - right)
+    if (innings.length === 0) {
+      setSelectedInnings(null)
+      return
+    }
+    setSelectedInnings((current) => (
+      innings.includes(current)
+        ? current
+        : (match.status === 'live' && Number.isInteger(match.currentInnings)
+          ? match.currentInnings
+          : innings.at(-1))
+    ))
+  }, [match])
 
   useEffect(() => {
     let active = true
@@ -175,6 +195,10 @@ export default function MatchPage() {
     chatHandlersRef.current?.onOpen?.()
   }, [refreshCommentary, refreshMatch])
 
+  const handleMatchUpdate = useCallback((message) => {
+    if (message?.matchId === id) refreshMatch()
+  }, [id, refreshMatch])
+
   const handleChatMessage = useCallback((message) => {
     chatHandlersRef.current?.onMessage?.(message)
   }, [])
@@ -192,16 +216,20 @@ export default function MatchPage() {
     onBall: handleBall,
     onCommentary: handleCommentary,
     onChatMessage: handleChatMessage,
+    onMatchUpdate: handleMatchUpdate,
     onOpen: handleSocketOpen,
     channels: MATCH_SOCKET_CHANNELS,
     enabled: Boolean(match) && match.matchId === id && !loading,
   })
 
   const statusStyle = connectionStatus === 'connected'
-    ? 'bg-emerald-50 text-[#16A34A]'
+    ? 'bg-emerald-50 text-emerald-800'
     : connectionStatus === 'reconnecting'
       ? 'bg-amber-50 text-amber-800'
       : 'bg-slate-100 text-slate-600'
+  const inningsBalls = selectedInnings == null
+    ? balls
+    : balls.filter((ball) => ball.innings === selectedInnings)
 
   return (
     <div className="min-h-full bg-[#F8FAFC]">
@@ -218,7 +246,7 @@ export default function MatchPage() {
               Live score, ball-by-ball timeline, and match updates.
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {match && (
               <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-semibold ${statusStyle}`}>
                 <span className={`h-2 w-2 rounded-full ${
@@ -234,7 +262,7 @@ export default function MatchPage() {
             {match && (
               <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
                 match.status === 'live'
-                  ? 'bg-emerald-50 text-[#16A34A]'
+                  ? 'bg-emerald-50 text-emerald-800'
                   : 'bg-slate-200 text-slate-700'
               }`}>
                 {match.status}
@@ -246,6 +274,22 @@ export default function MatchPage() {
             >
               Home
             </Link>
+            {match && (
+              <Link
+                to={`/ask/${encodeURIComponent(match.matchId)}`}
+                className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700 transition hover:border-blue-300 hover:text-blue-900"
+              >
+                Ask Match
+              </Link>
+            )}
+            {match?.status === 'live' && (
+              <Link
+                to={`/predictions/${encodeURIComponent(match.matchId)}`}
+                className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-800 transition hover:border-emerald-300 hover:text-emerald-900"
+              >
+                Predict over
+              </Link>
+            )}
           </div>
         </header>
 
@@ -272,10 +316,16 @@ export default function MatchPage() {
                 {scoreError}
               </p>
             )}
-            <Scoreboard score={match} />
+            <Scoreboard
+              score={match}
+              latestBall={inningsBalls.at(-1)}
+              balls={inningsBalls}
+              selectedInnings={selectedInnings}
+              onSelectInnings={setSelectedInnings}
+            />
             <MatchInfo match={match} />
             <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
-              <BallByBall events={balls} />
+              <BallByBall events={inningsBalls} />
               <Commentary entries={commentaryEntries} error={commentaryError} />
             </div>
             <LiveChat

@@ -135,7 +135,10 @@ function applyDelivery(match, delivery) {
   const legalBalls = previousLegalBalls + (isLegal ? 1 : 0)
   const currentScore = (match.currentScore || 0) + totalRuns
   const wickets = Math.min(10, (match.wickets || 0) + (wicket.isWicket ? 1 : 0))
-  const oversPerInnings = match.oversPerInnings || 20
+  const oversPerInnings = Number.isSafeInteger(match.oversPerInnings) &&
+    match.oversPerInnings > 0
+    ? match.oversPerInnings
+    : null
   const battingPlayers = getPlayers(match, battingTeamIndex, 'batters')
   const bowlingPlayers = getPlayers(match, bowlingTeamIndex, 'bowlers')
   let currentBatsman = match.currentBatsman || battingPlayers[0]
@@ -160,7 +163,8 @@ function applyDelivery(match, delivery) {
   const targetReached = innings === 2 &&
     match.currentTarget != null &&
     currentScore >= match.currentTarget
-  const inningsComplete = wickets >= 10 || legalBalls >= oversPerInnings * 6
+  const inningsComplete = wickets >= 10 ||
+    (oversPerInnings != null && legalBalls >= oversPerInnings * 6)
   const ended = targetReached || inningsComplete
   const inningsScores = Array.from(match.inningsScores || [], (score) => (
     typeof score.toObject === 'function' ? score.toObject() : { ...score }

@@ -316,6 +316,76 @@ async function renewSimulatorLease() {
   return Boolean(lease)
 }
 
+async function archiveCompletedCycle(match, matchState, cycleNumber, finalBallSeq) {
+  if (Match.db.readyState !== 1) return null
+  const inningsScores = matchState.inningsScores || []
+  const first = inningsScores.find((score) => score.innings === 1)
+  const second = inningsScores.find((score) => score.innings === 2)
+  let winner = null
+  let result = 'Match completed'
+  if (first && second) {
+    if (second.runs > first.runs) {
+      winner = match.teams[1].name
+      result = `${winner} won by ${10 - second.wickets} wickets`
+    } else if (second.runs < first.runs) {
+      winner = match.teams[0].name
+      result = `${winner} won by ${first.runs - second.runs} runs`
+    } else {
+      result = 'Match tied'
+    }
+  }
+
+  const archiveMatchId = `demo-cycle-${cycleNumber}-${randomUUID().slice(0, 8)}`
+  const archived = await Match.create({
+    matchId: archiveMatchId,
+    cycleNumber,
+    cycleStartSeq: 1,
+    teams: match.teams,
+    status: 'completed',
+    ...matchState,
+    oversPerInnings: DEMO_OVERS_PER_INNINGS,
+    winner,
+    result,
+    completedAt: new Date(),
+  })
+
+  const cycleBalls = await Ball.find({
+    matchId: MATCH_ID,
+    cycleNumber,
+  }).sort({ seq: 1 }).lean()
+
+  if (cycleBalls.length === 0) {
+    cycleBalls.push(savedBallPlaceholderForFallback(match, finalBallSeq))
+  }
+
+  for (let index = 0; index < cycleBalls.length; index += 1) {
+    const source = cycleBalls[index]
+    const copy = { ...source }
+    delete copy._id
+    delete copy.__v
+    delete copy.createdAt
+    delete copy.updatedAt
+    await Ball.create({
+      ...copy,
+      match: archived._id,
+      matchId: archiveMatchId,
+      seq: index + 1,
+      cycleNumber: 1,
+    })
+  }
+
+  return archived
+}
+
+function savedBallPlaceholderForFallback(match, finalBallSeq) {
+  return {
+    match: match._id,
+    matchId: MATCH_ID,
+    cycleNumber: match.cycleNumber || 1,
+    seq: finalBallSeq,
+  }
+}
+
 async function releaseSimulatorLease() {
   if (!simulatorLeaseHeld) return
 
@@ -375,14 +445,7 @@ async function runDemoDelivery(random = Math.random, leaseOwner = null) {
   }
 
   const result = applyDelivery(match, delivery)
-  const matchState = result.match.status === 'completed'
-    ? activeCycleState(
-        { ...match.toObject(), ...result.match },
-        result.match.inningsScores,
-        (match.cycleNumber || 1) + 1,
-        sequence + 1
-      )
-    : result.match
+  let matchState = result.match
   const ball = new Ball({
     match: match._id,
     matchId: MATCH_ID,
@@ -397,6 +460,16 @@ async function runDemoDelivery(random = Math.random, leaseOwner = null) {
 
   const savedBall = await ball.save()
   let updatedMatch
+
+  if (matchState.status === 'completed') {
+    await archiveCompletedCycle(match, matchState, match.cycleNumber || 1, sequence)
+    matchState = activeCycleState(
+      { ...match.toObject(), ...matchState },
+      matchState.inningsScores,
+      (match.cycleNumber || 1) + 1,
+      sequence + 1
+    )
+  }
 
   try {
     updatedMatch = await Match.findOneAndUpdate(
@@ -417,7 +490,13 @@ async function runDemoDelivery(random = Math.random, leaseOwner = null) {
 
   publishBall(savedBall, updatedMatch)
   scheduleCommentaryGeneration(savedBall)
-  schedulePredictionProcessing(savedBall)
+  schedulePredictionProcessing(savedBall, {
+    inningsEnded: (
+      result.match.currentInnings !== (match.currentInnings || 1) ||
+      result.match.status === 'completed'
+    ),
+    matchEnded: result.match.status === 'completed',
+  })
   return true
 }
 

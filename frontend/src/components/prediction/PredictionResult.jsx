@@ -62,6 +62,21 @@ export default function PredictionResult({
               </span>
             </p>
           )}
+          {existingPrediction.status === 'unavailable' && (
+            <p className="mt-3 border-t border-slate-200 pt-3 text-sm text-slate-700">
+              {existingPrediction.resultReason === 'match-ended'
+                ? 'The match ended before this over was completed.'
+                : 'The innings ended before this over was completed.'}
+              {' '}No points were awarded.
+              {existingPrediction.actualRuns != null &&
+                ` ${existingPrediction.actualRuns} partial runs were recorded.`}
+            </p>
+          )}
+          {['pending', 'locked'].includes(existingPrediction.status) && (
+            <p className="mt-3 border-t border-slate-200 pt-3 text-sm text-slate-600">
+              Result pending until the over is completed.
+            </p>
+          )}
         </div>
       ) : selectedLabel ? (
         <div className="mt-4 rounded-xl bg-slate-50 p-4">

@@ -66,3 +66,30 @@ The backend still requires `MONGO_URI`, `JWT_SECRET`, `COOKIE_SECRET`, and
 `CLIENT_URL` as configured by its startup validation. The frontend optionally
 uses `VITE_API_URL` for the HTTP API base URL; its default is
 `http://localhost:5000/api`, and the WebSocket URL is derived from that origin.
+
+## Sportmonks real match data
+
+Set `MATCH_DATA_MODE=real` and configure `SPORTMONKS_API_TOKEN` in
+`backend/.env` to enable real fixtures. The backend reads the token only on the
+server, never returns it to the frontend, and polls the verified Sportmonks
+fixture and livescore endpoints. Keep `MATCH_DATA_MODE=demo` to run the existing
+synthetic simulator.
+
+In real mode, the backend uses the Sportmonks v2 fixture endpoints:
+
+- `GET https://cricket.sportmonks.com/api/v2.0/fixtures`
+- `GET https://cricket.sportmonks.com/api/v2.0/livescores`
+
+The account used for verification returned 100 fixture records and supports the
+`localteam`, `visitorteam`, `venue`, `scoreboards`, `runs`, `balls`, and
+`lineup` fixture includes. It returned zero current livescores. Fixture detail
+requests for sampled IDs returned HTTP 422, so real fixture discovery and sync
+currently use the fixture-list endpoint rather than fixture-detail endpoints.
+No real-time or ball-by-ball support should be inferred beyond data included in
+the verified fixture-list responses.
+
+Real matches are stored as `sportmonks-{fixtureId}` and are kept separate from
+the `demo` match and `demo-cycle-*` archives. Admin users can trigger a manual
+sync with `POST /api/matches/sync-real` only while `MATCH_DATA_MODE=real`.
+Automatic polling defaults to 60 seconds and can be changed with
+`SPORTMONKS_POLL_INTERVAL_MS` (bounded between 30 and 300 seconds).

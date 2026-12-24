@@ -57,7 +57,10 @@ chatMessageSchema.index({
 chatMessageSchema.index({ matchId: 1, userId: 1, createdAt: -1 })
 chatMessageSchema.index(
   { matchId: 1, userId: 1, clientMessageId: 1 },
-  { unique: true }
+  {
+    unique: true,
+    partialFilterExpression: { clientMessageId: { $type: 'string' } },
+  }
 )
 chatMessageSchema.set('toJSON', {
   transform(_document, returnedMessage) {

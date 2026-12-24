@@ -53,7 +53,7 @@ export default function BallByBall({ events = [] }) {
       </div>
 
       {orderedEvents.length > 0 ? (
-        <ol className="divide-y divide-slate-100">
+        <ol className="divide-y divide-slate-100" aria-label="Ball-by-ball events">
           {orderedEvents.map((event, index) => {
             const isWicket = Boolean(event.wicket?.isWicket || event.isWicket)
             const extrasLabel = getExtrasLabel(event.extras)
@@ -90,10 +90,10 @@ export default function BallByBall({ events = [] }) {
                     <span className="text-xs font-semibold text-slate-500">
                       Over {overNumber ?? '—'}
                     </span>
-                    <span className="mt-1 text-xs text-slate-400">
+                    <span className="mt-1 text-xs text-slate-600">
                       Ball {ballNumber ?? '—'}
                     </span>
-                    <span className="mt-1 text-[10px] text-slate-400">
+                    <span className="mt-1 text-[10px] text-slate-600">
                       Seq {event.seq}
                     </span>
                   </div>

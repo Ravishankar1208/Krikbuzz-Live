@@ -5,6 +5,7 @@ const {
   listMessages,
 } = require('../services/chatService')
 const { publishChatMessage } = require('../sockets/matchSocket')
+const { randomUUID } = require('node:crypto')
 
 function handleChatError(error, res, next) {
   if (error instanceof ChatError || Number.isInteger(error.statusCode)) {
@@ -44,10 +45,11 @@ async function createChatMessage(req, res, next) {
 
   try {
     const result = await createMessage({
-      matchId: req.params.matchId,
+      matchId: req.params.matchId || req.params.id,
       user: req.user,
-      message: req.body.message,
-      clientMessageId: req.get('Idempotency-Key'),
+      message: req.body.message ?? req.body.text,
+      clientMessageId: req.get('Idempotency-Key') ||
+        (req.params.id ? randomUUID() : undefined),
     })
     if (!result.duplicate) {
       publishChatMessage(result.message)

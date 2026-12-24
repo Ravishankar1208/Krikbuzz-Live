@@ -8,16 +8,19 @@ export default function LeaderboardTable({ entries = [], currentUserId }) {
               Rank
             </th>
             <th scope="col" className="px-4 py-3 text-xs font-bold uppercase tracking-wide text-slate-500 sm:px-6">
-              Username
+              Player name
             </th>
             <th scope="col" className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wide text-slate-500 sm:px-6">
-              Points
+              Total points
             </th>
             <th scope="col" className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wide text-slate-500 sm:px-6">
-              Correct
+              Correct predictions
             </th>
             <th scope="col" className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wide text-slate-500 sm:px-6">
-              Total
+              Total predictions
+            </th>
+            <th scope="col" className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wide text-slate-500 sm:px-6">
+              Accuracy
             </th>
           </tr>
         </thead>
@@ -50,6 +53,9 @@ export default function LeaderboardTable({ entries = [], currentUserId }) {
                 </td>
                 <td className="whitespace-nowrap px-4 py-4 text-right text-sm text-slate-700 sm:px-6">
                   {entry.totalPredictions}
+                </td>
+                <td className="whitespace-nowrap px-4 py-4 text-right text-sm font-semibold text-slate-700 sm:px-6">
+                  {entry.accuracyPercentage}%
                 </td>
               </tr>
             )

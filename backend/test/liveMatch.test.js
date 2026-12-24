@@ -516,7 +516,14 @@ test('manual ball creation updates the score before publishing the saved ball', 
   const order = []
   let persistedBall = null
   const match = new Match({
-    ...createMatch(),
+    ...createMatch({
+      currentInnings: 2,
+      currentScore: 19,
+      currentTarget: 20,
+      inningsScores: [
+        { innings: 1, battingTeamIndex: 0, runs: 19, wickets: 0, legalBalls: 12, overs: 2 },
+      ],
+    }),
     matchId: 'demo',
     lastBallSeq: 0,
   })
@@ -542,8 +549,12 @@ test('manual ball creation updates the score before publishing the saved ball', 
   }
   publishSpy = (ball, updatedMatch) => {
     assert.equal(ball.seq, 1)
-    assert.equal(match.currentScore, 1)
-    assert.equal(updatedMatch.currentScore, 1)
+    assert.equal(match.currentScore, 20)
+    assert.equal(match.status, 'completed')
+    assert.equal(match.winner, 'Away')
+    assert.equal(match.result, 'Away won by 10 wickets')
+    assert.ok(match.completedAt instanceof Date)
+    assert.equal(updatedMatch.currentScore, 20)
     order.push('publish')
   }
 
@@ -565,7 +576,7 @@ test('manual ball creation updates the score before publishing the saved ball', 
     params: { id: 'demo' },
     body: {
       seq: 1,
-      innings: 1,
+      innings: 2,
       batterRuns: 1,
       extras: {},
       totalRuns: 1,
@@ -589,7 +600,7 @@ test('manual ball creation updates the score before publishing the saved ball', 
     params: { id: 'demo' },
     body: {
       seq: 1,
-      innings: 1,
+      innings: 2,
       batterRuns: 1,
       extras: {},
       totalRuns: 1,
@@ -602,6 +613,94 @@ test('manual ball creation updates the score before publishing the saved ball', 
   assert.deepEqual(order, ['ball', 'match', 'publish'])
 })
 
+test('50 WebSocket clients receive the same published ball with measured latency', async (context) => {
+  const originalMatchExists = Match.exists
+  const originalBallFind = Ball.find
+  const originalCommentaryFind = CommentaryModel.find
+  const server = http.createServer()
+  configureWebSocketServer(server)
+  const clients = []
+
+  Match.exists = async ({ matchId }) => matchId === 'demo' ? { _id: 'demo' } : null
+  Ball.find = () => ({
+    sort() { return this },
+    async lean() { return [] },
+  })
+  CommentaryModel.find = () => ({
+    sort() { return this },
+    async lean() { return [] },
+  })
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+
+  context.after(async () => {
+    for (const client of clients) client.socket.terminate()
+    if (server.listening) await new Promise((resolve) => server.close(resolve))
+    Match.exists = originalMatchExists
+    Ball.find = originalBallFind
+    CommentaryModel.find = originalCommentaryFind
+  })
+
+  for (let index = 0; index < 50; index += 1) {
+    const socket = new WebSocket(`ws://127.0.0.1:${address.port}/ws?matchId=demo&since=10`)
+    const client = { socket, latencies: [] }
+    socket.on('message', (raw) => {
+      const event = JSON.parse(raw.toString())
+      if (
+        event.type === 'ball' &&
+        event.seq === 11 &&
+        Number.isSafeInteger(event.publishedAtMs)
+      ) {
+        client.latencies.push(Math.max(0, Date.now() - event.publishedAtMs))
+      }
+    })
+    clients.push(client)
+    await new Promise((resolve, reject) => {
+      socket.once('open', resolve)
+      socket.once('error', reject)
+    })
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 100))
+
+  const recipientCount = actualPublishBall({
+    matchId: 'demo',
+    seq: 11,
+    batterRuns: 1,
+  }, {
+    matchId: 'demo',
+    status: 'live',
+    lastBallSeq: 11,
+  })
+  assert.equal(recipientCount, 50)
+
+  const deadline = Date.now() + 2000
+  while (
+    clients.some((client) => client.latencies.length === 0) &&
+    Date.now() < deadline
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+
+  assert.equal(clients.filter((client) => client.latencies.length === 1).length, 50)
+  const latencies = clients.flatMap((client) => client.latencies).sort((left, right) => left - right)
+  const percentile = (value) => latencies[
+    Math.min(latencies.length - 1, Math.max(0, Math.ceil((value / 100) * latencies.length) - 1))
+  ]
+
+  console.log(JSON.stringify({
+    websocketLatency: {
+      clients: 50,
+      p50Ms: percentile(50),
+      p95Ms: percentile(95),
+      maxMs: Math.max(...latencies),
+    },
+  }))
+  assert.ok(percentile(95) < 1000)
+  assert.ok(Math.max(...latencies) < 1000)
+})
+
 test('WebSocket replay is ordered and live events stay match-scoped across replay', async (context) => {
   const originalMatchExists = Match.exists
   const originalBallFind = Ball.find
@@ -610,8 +709,8 @@ test('WebSocket replay is ordered and live events stay match-scoped across repla
   configureWebSocketServer(server)
   const clients = []
   const balls = [
-    { matchId: 'demo', seq: 2, batterRuns: 2 },
-    { matchId: 'demo', seq: 1, batterRuns: 1 },
+    { matchId: 'demo', seq: 2, cycleNumber: 2, batterRuns: 2 },
+    { matchId: 'demo', seq: 1, cycleNumber: 2, batterRuns: 1 },
   ]
   const commentaryEntries = [
     { matchId: 'demo', seq: 2, innings: 1, overNumber: 1, ballNumber: 2, status: 'ready', text: 'Two runs recorded.' },

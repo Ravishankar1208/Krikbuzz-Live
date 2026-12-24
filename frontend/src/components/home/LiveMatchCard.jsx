@@ -16,7 +16,9 @@ export default function LiveMatchCard({ match }) {
   }
 
   const teams = match.teams || []
-  const matchPath = `/matches/${match.matchId || match.id || 'demo'}`
+  const matchPath = match.matchId
+    ? `/matches/${encodeURIComponent(match.matchId)}`
+    : '/'
   const runRate = typeof match.currentRunRate === 'number'
     ? match.currentRunRate.toFixed(2)
     : '0.00'
@@ -32,6 +34,11 @@ export default function LiveMatchCard({ match }) {
           <span className="text-sm text-slate-500">{match.status}</span>
         )}
       </div>
+      {(match.tournament || match.seriesName || match.format) && (
+        <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
+          {[match.tournament || match.seriesName, match.format].filter(Boolean).join(' · ')}
+        </p>
+      )}
 
       <div className="mt-4 divide-y divide-slate-100">
         {teams.length > 0 ? (

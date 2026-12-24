@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from 'react'
+
 function getInningsLabel(innings) {
   const ordinal = { 1: '1st', 2: '2nd', 3: '3rd', 4: '4th' }[innings]
   return ordinal ? `${ordinal} Innings` : 'Innings unavailable'
@@ -5,6 +7,25 @@ function getInningsLabel(innings) {
 
 export default function Commentary({ entries = [], error = '' }) {
   const orderedEntries = [...entries].sort((left, right) => left.seq - right.seq)
+  const latestEntry = orderedEntries.at(-1)
+  const previousEntryRef = useRef(null)
+  const [liveAnnouncement, setLiveAnnouncement] = useState('')
+
+  useEffect(() => {
+    if (!latestEntry) return
+    const key = `${latestEntry.seq}:${latestEntry.status}`
+    if (previousEntryRef.current === null) {
+      previousEntryRef.current = key
+      return
+    }
+    if (previousEntryRef.current === key) return
+    previousEntryRef.current = key
+    if (latestEntry.status === 'ready') {
+      setLiveAnnouncement(`New commentary: ${latestEntry.text || 'Commentary text unavailable.'}`)
+    } else if (latestEntry.status === 'failed') {
+      setLiveAnnouncement('Commentary is unavailable for the latest delivery.')
+    }
+  }, [latestEntry])
 
   return (
     <section
@@ -28,6 +49,9 @@ export default function Commentary({ entries = [], error = '' }) {
           {error}
         </p>
       )}
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </p>
 
       {orderedEntries.length > 0 ? (
         <ol className="divide-y divide-slate-100">
@@ -43,7 +67,7 @@ export default function Commentary({ entries = [], error = '' }) {
                     {getInningsLabel(entry.innings)} · {overBall}
                   </span>
                   {entry.status === 'pending' && (
-                    <span className="rounded-md bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800" role="status">
+                    <span className="rounded-md bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-800">
                       Generating
                     </span>
                   )}

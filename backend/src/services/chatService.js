@@ -1,6 +1,7 @@
 const mongoose = require('mongoose')
 const ChatMessage = require('../models/Message')
 const Match = require('../models/Match')
+const { moderateMessage } = require('./moderationService')
 
 const MAX_MESSAGE_LENGTH = 500
 const DEFAULT_PAGE_SIZE = 30
@@ -122,6 +123,10 @@ async function createMessage({ matchId, user, message: rawMessage, clientMessage
   const idempotencyKey = validateClientMessageId(clientMessageId)
 
   await ensureMatchExists(normalizedMatchId)
+  const moderation = await moderateMessage(normalizedMessage)
+  if (moderation.approved === false || moderation.allowed === false) {
+    throw new ChatError(422, moderation.reason || 'Message was rejected by the moderation service.')
+  }
 
   const existing = await findExistingSubmission({
     matchId: normalizedMatchId,

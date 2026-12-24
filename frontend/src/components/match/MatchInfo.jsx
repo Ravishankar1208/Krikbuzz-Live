@@ -1,3 +1,5 @@
+import { formatMatchDateTime } from '../../utils/matchDate.js'
+
 function getPlayerName(player) {
   if (!player) {
     return 'Not available'
@@ -65,6 +67,12 @@ export default function MatchInfo({ match }) {
           <h3 className="text-sm font-semibold text-slate-700">Match status and players</h3>
           <dl className="mt-3 grid gap-2 sm:grid-cols-2">
             <InfoItem label="Match status" value={match?.status} />
+            <InfoItem label="Series" value={match?.tournament || match?.seriesName} />
+            <InfoItem label="Format" value={match?.format} />
+            <InfoItem
+              label={match?.status === 'completed' ? 'Completed' : 'Scheduled'}
+              value={formatMatchDateTime(match?.startingAt)}
+            />
             <InfoItem label="Current batsman" value={getPlayerName(match?.currentBatsman)} />
             <InfoItem label="Non-striker" value={getPlayerName(match?.nonStriker)} />
             <InfoItem label="Current bowler" value={getPlayerName(match?.currentBowler)} />

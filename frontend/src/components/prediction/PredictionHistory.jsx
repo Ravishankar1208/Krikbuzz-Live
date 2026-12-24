@@ -56,8 +56,19 @@ export default function PredictionHistory({
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
                     Cycle {prediction.cycleNumber || 1} · Picked {prediction.predictedBucket}
-                    {prediction.actualRuns != null && ` · Actual ${prediction.actualRuns} runs`}
+                    {prediction.status === 'scored' && prediction.actualRuns != null &&
+                      ` · Actual ${prediction.actualRuns} runs`}
+                    {prediction.status === 'unavailable' && prediction.actualRuns != null &&
+                      ` · ${prediction.actualRuns} partial runs (not scored)`}
                   </p>
+                  {prediction.status === 'unavailable' && (
+                    <p className="mt-1 text-xs text-slate-500">
+                      {prediction.resultReason === 'match-ended'
+                        ? 'The match ended before this over was completed.'
+                        : 'The innings ended before this over was completed.'}
+                      {' '}No points awarded.
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-3">
                   <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${

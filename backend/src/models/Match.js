@@ -12,6 +12,15 @@ const teamSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    logo: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    providerTeamId: {
+      type: Number,
+      default: null,
+    },
     players: {
       type: [String],
       default: [],
@@ -23,11 +32,27 @@ const teamSchema = new mongoose.Schema(
 const inningsScoreSchema = new mongoose.Schema(
   {
     innings: { type: Number, required: true, min: 1, max: 4 },
+    providerInningsId: { type: String, trim: true, default: null },
     battingTeamIndex: { type: Number, required: true, min: 0, max: 1 },
     runs: { type: Number, required: true, min: 0 },
     wickets: { type: Number, required: true, min: 0, max: 10 },
     legalBalls: { type: Number, required: true, min: 0 },
     overs: { type: Number, required: true, min: 0 },
+    extras: {
+      type: new mongoose.Schema({
+        wides: { type: Number, min: 0, default: 0 },
+        noBalls: { type: Number, min: 0, default: 0 },
+        byes: { type: Number, min: 0, default: 0 },
+        legByes: { type: Number, min: 0, default: 0 },
+        penalty: { type: Number, min: 0, default: 0 },
+        total: { type: Number, min: 0, default: 0 },
+      }, { _id: false }),
+      default: null,
+    },
+    fallOfWickets: {
+      type: [String],
+      default: [],
+    },
   },
   { _id: false }
 );
@@ -39,6 +64,44 @@ const matchSchema = new mongoose.Schema(
       required: true,
       unique: true,
       trim: true,
+    },
+    provider: {
+      type: String,
+      enum: ['sportmonks', null],
+      default: null,
+    },
+    providerFixtureId: {
+      type: Number,
+      default: null,
+    },
+    providerName: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    tournament: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    seriesName: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    format: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    startingAt: {
+      type: Date,
+      default: null,
+    },
+    venue: {
+      type: String,
+      trim: true,
+      default: null,
     },
     cycleNumber: {
       type: Number,
@@ -60,7 +123,7 @@ const matchSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['upcoming', 'live', 'completed'],
+      enum: ['upcoming', 'live', 'completed', 'postponed', 'cancelled'],
       default: 'upcoming',
       required: true,
     },
@@ -105,7 +168,7 @@ const matchSchema = new mongoose.Schema(
       type: Number,
       min: 1,
       max: 50,
-      default: 20,
+      default: null,
     },
     currentBatsman: {
       type: String,
@@ -141,8 +204,31 @@ const matchSchema = new mongoose.Schema(
       type: [inningsScoreSchema],
       default: [],
     },
+    winner: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    result: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    completedAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true }
 );
+
+matchSchema.index(
+  { providerFixtureId: 1 },
+  { unique: true, sparse: true }
+);
+matchSchema.index({ status: 1, startingAt: 1 });
+matchSchema.index({ status: 1, completedAt: -1 });
+matchSchema.index({ 'teams.name': 1 });
+matchSchema.index({ tournament: 1 });
 
 module.exports = mongoose.models.Match || mongoose.model('Match', matchSchema);

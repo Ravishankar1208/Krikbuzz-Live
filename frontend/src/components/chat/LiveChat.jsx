@@ -312,7 +312,7 @@ export default function LiveChat({
           </p>
           <Link
             to="/login"
-            className="mt-3 inline-flex rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700"
+            className="mt-3 inline-flex rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-800"
           >
             Sign in to chat
           </Link>

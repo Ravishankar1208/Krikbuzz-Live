@@ -2,6 +2,7 @@ const Ball = require('../models/Ball')
 const Match = require('../models/Match')
 const Prediction = require('../models/Prediction')
 const User = require('../models/User')
+const { publishLeaderboardUpdate } = require('../sockets/matchSocket')
 
 const BUCKETS = ['0-5', '6-10', '11+']
 const BUCKET_INDEX = new Map(BUCKETS.map((bucket, index) => [bucket, index]))
@@ -123,25 +124,19 @@ async function listUserPredictions({ userId, matchId }) {
     .lean()
 }
 
-async function getMatchLeaderboard(matchId) {
-  const normalizedMatchId = validateMatchId(matchId)
-  if (!await Match.exists({ matchId: normalizedMatchId })) {
-    throw new PredictionError(404, 'Match not found.')
-  }
+function buildLeaderboardPipeline(matchId) {
+  const filter = { status: 'scored' }
+  if (matchId) filter.matchId = matchId
 
-  const rows = await Prediction.aggregate([
-    { $match: { matchId: normalizedMatchId } },
+  return [
+    { $match: filter },
     {
       $group: {
         _id: '$userId',
-        totalPoints: { $sum: '$points' },
+        totalPoints: { $sum: { $ifNull: ['$points', 0] } },
         correctPredictions: {
           $sum: {
-            $cond: [
-              { $and: [{ $eq: ['$status', 'scored'] }, { $eq: ['$points', 10] }] },
-              1,
-              0,
-            ],
+            $cond: [{ $eq: ['$points', 10] }, 1, 0],
           },
         },
         totalPredictions: { $sum: 1 },
@@ -150,12 +145,38 @@ async function getMatchLeaderboard(matchId) {
     {
       $lookup: {
         from: User.collection.name,
-        localField: '_id',
-        foreignField: '_id',
+        let: { userId: '$_id' },
+        pipeline: [
+          { $match: { $expr: { $eq: ['$_id', '$$userId'] } } },
+          { $project: { _id: 0, name: 1 } },
+        ],
         as: 'user',
       },
     },
     { $unwind: '$user' },
+    {
+      $addFields: {
+        accuracyPercentage: {
+          $round: [
+            {
+              $multiply: [
+                { $divide: ['$correctPredictions', '$totalPredictions'] },
+                100,
+              ],
+            },
+            1,
+          ],
+        },
+      },
+    },
+    {
+      $sort: {
+        totalPoints: -1,
+        correctPredictions: -1,
+        accuracyPercentage: -1,
+        _id: 1,
+      },
+    },
     {
       $project: {
         _id: 0,
@@ -164,27 +185,34 @@ async function getMatchLeaderboard(matchId) {
         totalPoints: 1,
         correctPredictions: 1,
         totalPredictions: 1,
+        accuracyPercentage: 1,
       },
     },
-    { $sort: { totalPoints: -1, correctPredictions: -1, userId: 1 } },
-  ])
-
-  let previousPoints = null
-  let currentRank = 0
-  return rows.map((row, index) => {
-    if (index === 0 || row.totalPoints !== previousPoints) {
-      currentRank = index + 1
-    }
-    previousPoints = row.totalPoints
-    return {
-      ...row,
-      userId: row.userId.toString(),
-      rank: currentRank,
-    }
-  })
+  ]
 }
 
-async function scoreCompletedOver({ matchId, cycleNumber, innings, overNumber }) {
+async function buildLeaderboard(matchId) {
+  const rows = await Prediction.aggregate(buildLeaderboardPipeline(matchId))
+  return rows.map((row, index) => ({
+    ...row,
+    userId: row.userId.toString(),
+    rank: index + 1,
+  }))
+}
+
+async function getOverallLeaderboard() {
+  return buildLeaderboard()
+}
+
+async function getMatchLeaderboard(matchId) {
+  const normalizedMatchId = validateMatchId(matchId)
+  if (!await Match.exists({ matchId: normalizedMatchId })) {
+    throw new PredictionError(404, 'Match not found.')
+  }
+  return buildLeaderboard(normalizedMatchId)
+}
+
+async function getOverStats({ matchId, cycleNumber, innings, overNumber }) {
   const [over] = await Ball.aggregate([
     {
       $match: {
@@ -206,6 +234,12 @@ async function scoreCompletedOver({ matchId, cycleNumber, innings, overNumber })
       },
     },
   ])
+  return over || null
+}
+
+async function scoreCompletedOver(identity, knownOver = undefined) {
+  const { matchId, cycleNumber, innings, overNumber } = identity
+  const over = knownOver === undefined ? await getOverStats(identity) : knownOver
 
   if (!over || over.legalBalls < 6) {
     return { scored: 0, actualRuns: over ? over.actualRuns : null }
@@ -239,7 +273,106 @@ async function scoreCompletedOver({ matchId, cycleNumber, innings, overNumber })
     { ordered: false }
   )
 
-  return { scored: result.modifiedCount || 0, actualRuns: over.actualRuns }
+  const scored = result.modifiedCount || 0
+  if (scored > 0) {
+    publishLeaderboardUpdate({ matchId, cycleNumber, innings, overNumber })
+  }
+
+  return { scored, actualRuns: over.actualRuns }
+}
+
+async function finalizeUnfinishedPredictions(identity, resultReason) {
+  const filter = {
+    matchId: identity.matchId,
+    cycleNumber: identity.cycleNumber,
+    status: { $in: ['pending', 'locked'] },
+  }
+  if (Number.isInteger(identity.innings)) filter.innings = identity.innings
+
+  const predictions = await Prediction.find(filter)
+    .select('_id innings overNumber')
+    .lean()
+  if (predictions.length === 0) return { scored: 0, unavailable: 0 }
+
+  const ballFilter = {
+    matchId: identity.matchId,
+    cycleNumber: identity.cycleNumber,
+  }
+  if (Number.isInteger(identity.innings)) ballFilter.innings = identity.innings
+  const overStats = await Ball.aggregate([
+    { $match: ballFilter },
+    {
+      $group: {
+        _id: { innings: '$innings', overNumber: '$overNumber' },
+        actualRuns: { $sum: '$totalRuns' },
+        legalBalls: {
+          $sum: {
+            $cond: [{ $in: ['$deliveryType', ['wide', 'no-ball']] }, 0, 1],
+          },
+        },
+      },
+    },
+  ])
+  const statsByOver = new Map(overStats.map((over) => [
+    `${over._id.innings}:${over._id.overNumber}`,
+    over,
+  ]))
+
+  const completedOvers = new Map()
+  for (const prediction of predictions) {
+    const key = `${prediction.innings}:${prediction.overNumber}`
+    const stats = statsByOver.get(key)
+    if (stats?.legalBalls >= 6) {
+      completedOvers.set(key, {
+        innings: prediction.innings,
+        overNumber: prediction.overNumber,
+      })
+    }
+  }
+
+  let scored = 0
+  for (const over of completedOvers.values()) {
+    const stats = statsByOver.get(`${over.innings}:${over.overNumber}`)
+    const result = await scoreCompletedOver(
+      { ...identity, ...over },
+      stats
+    )
+    scored += result.scored
+  }
+
+  const result = await Prediction.bulkWrite(
+    predictions.map((prediction) => ({
+      updateOne: {
+        filter: { _id: prediction._id, status: { $in: ['pending', 'locked'] } },
+        update: {
+          $set: {
+            status: 'unavailable',
+            points: 0,
+            actualRuns: statsByOver.get(`${prediction.innings}:${prediction.overNumber}`)?.actualRuns ?? null,
+            resultReason,
+          },
+        },
+      },
+    })),
+    { ordered: false }
+  )
+
+  return { scored, unavailable: result.modifiedCount || 0 }
+}
+
+async function getMatchLifecycle(identity) {
+  const match = await Match.findOne({ matchId: identity.matchId })
+    .select('cycleNumber currentInnings status inningsScores')
+    .lean()
+  if (!match) return { inningsEnded: false, matchEnded: false }
+
+  const matchEnded = match.status === 'completed' ||
+    (match.cycleNumber || 1) > identity.cycleNumber
+  const inningsEnded = matchEnded ||
+    (match.cycleNumber || 1) === identity.cycleNumber && (
+      (match.currentInnings || 1) > identity.innings
+    )
+  return { inningsEnded, matchEnded }
 }
 
 async function recoverCompletedPredictions() {
@@ -258,15 +391,37 @@ async function recoverCompletedPredictions() {
   ])
 
   let scored = 0
+  let unavailable = 0
+  const finalizedClosures = new Set()
   for (const { _id: identity } of pendingOvers) {
-    const result = await scoreCompletedOver(identity)
+    const over = await getOverStats(identity)
+    if (over && over.legalBalls >= 6) {
+      const result = await scoreCompletedOver(identity, over)
+      scored += result.scored
+      continue
+    }
+
+    const lifecycle = await getMatchLifecycle(identity)
+    if (!lifecycle.inningsEnded) continue
+    const closure = lifecycle.matchEnded
+      ? `${identity.matchId}:${identity.cycleNumber}:match`
+      : `${identity.matchId}:${identity.cycleNumber}:${identity.innings}`
+    if (finalizedClosures.has(closure)) continue
+    finalizedClosures.add(closure)
+    const result = await finalizeUnfinishedPredictions(
+      lifecycle.matchEnded
+        ? { matchId: identity.matchId, cycleNumber: identity.cycleNumber }
+        : identity,
+      lifecycle.matchEnded ? 'match-ended' : 'innings-ended'
+    )
     scored += result.scored
+    unavailable += result.unavailable
   }
 
-  return { checked: pendingOvers.length, scored }
+  return { checked: pendingOvers.length, scored, unavailable }
 }
 
-async function processBallForPredictions(ball) {
+async function processBallForPredictions(ball, lifecycle = {}) {
   const identity = {
     matchId: ball.matchId,
     cycleNumber: ball.cycleNumber || 1,
@@ -282,15 +437,26 @@ async function processBallForPredictions(ball) {
   }
 
   const legalBallNumber = ball.legalBallNumber == null ? ball.ballNumber : ball.legalBallNumber
+  let result = { scored: 0, actualRuns: null }
   if (legalBallNumber === 6 && !['wide', 'no-ball'].includes(ball.deliveryType)) {
-    return scoreCompletedOver(identity)
+    result = await scoreCompletedOver(identity)
   }
-  return { scored: 0, actualRuns: null }
+  if (lifecycle.inningsEnded) {
+    const finalized = await finalizeUnfinishedPredictions(
+      lifecycle.matchEnded
+        ? { matchId: identity.matchId, cycleNumber: identity.cycleNumber }
+        : identity,
+      lifecycle.matchEnded ? 'match-ended' : 'innings-ended'
+    )
+    result.scored += finalized.scored
+    result.unavailable = finalized.unavailable
+  }
+  return result
 }
 
-function schedulePredictionProcessing(ball) {
+function schedulePredictionProcessing(ball, lifecycle) {
   setImmediate(() => {
-    processBallForPredictions(ball).catch((error) => {
+    processBallForPredictions(ball, lifecycle).catch((error) => {
       console.error(`[Predictions] ball processing failed: ${error.name || 'Error'}`)
     })
   })
@@ -302,8 +468,10 @@ module.exports = {
   getPoints,
   submitPrediction,
   listUserPredictions,
+  getOverallLeaderboard,
   getMatchLeaderboard,
   scoreCompletedOver,
+  finalizeUnfinishedPredictions,
   recoverCompletedPredictions,
   processBallForPredictions,
   schedulePredictionProcessing,

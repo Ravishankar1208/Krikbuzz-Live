@@ -34,6 +34,46 @@ function predictionQuery(predictions) {
   }
 }
 
+function stubPredictionStore(context, predictions, overStats) {
+  stub(context, Prediction, 'find', (filter) => ({
+    select() {
+      return this
+    },
+    lean: async () => predictions.filter((prediction) => (
+      prediction.matchId === filter.matchId &&
+      prediction.cycleNumber === filter.cycleNumber &&
+      (filter.innings == null || prediction.innings === filter.innings) &&
+      ['pending', 'locked'].includes(prediction.status)
+    )),
+  }))
+  stub(context, Ball, 'aggregate', async (pipeline) => {
+    const matchFilter = pipeline[0].$match
+    if (pipeline[1].$group._id === null) {
+      const over = overStats.find((entry) => (
+        entry._id.innings === matchFilter.innings &&
+        entry._id.overNumber === matchFilter.overNumber
+      ))
+      return over ? [{
+        actualRuns: over.actualRuns,
+        legalBalls: over.legalBalls,
+      }] : []
+    }
+    return overStats.filter((entry) => (
+      matchFilter.innings == null || entry._id.innings === matchFilter.innings
+    ))
+  })
+  stub(context, Prediction, 'bulkWrite', async (operations) => {
+    let modifiedCount = 0
+    for (const operation of operations) {
+      const prediction = predictions.find(({ _id }) => _id === operation.updateOne.filter._id)
+      if (!prediction || !['pending', 'locked'].includes(prediction.status)) continue
+      Object.assign(prediction, operation.updateOne.update.$set)
+      modifiedCount += 1
+    }
+    return { modifiedCount }
+  })
+}
+
 function exampleMatch(overrides = {}) {
   return {
     matchId: 'demo',
@@ -305,10 +345,11 @@ test('startup recovery scores completed pending predictions and leaves incomplet
     }
     return { modifiedCount: operations.length }
   })
+  stub(context, Match, 'findOne', () => matchQuery(exampleMatch()))
 
   const recovery = await predictionService.recoverCompletedPredictions()
 
-  assert.deepEqual(recovery, { checked: 2, scored: 1 })
+  assert.deepEqual(recovery, { checked: 2, scored: 1, unavailable: 0 })
   assert.deepEqual(
     predictions.map(({ status, points, actualRuns }) => ({ status, points, actualRuns })),
     [
@@ -361,7 +402,7 @@ test('scores the same over number independently across innings and match cycles'
 
   const result = await predictionService.recoverCompletedPredictions()
 
-  assert.deepEqual(result, { checked: 3, scored: 3 })
+  assert.deepEqual(result, { checked: 3, scored: 3, unavailable: 0 })
   assert.deepEqual(predictions.map(({ actualRuns, points }) => ({ actualRuns, points })), [
     { actualRuns: 4, points: 10 },
     { actualRuns: 8, points: 10 },
@@ -395,7 +436,136 @@ test('first delivery locks predictions for its cycle and over', async (context) 
   assert.deepEqual(update.updateData, { $set: { status: 'locked' } })
 })
 
-test('leaderboard ranks total points and shares ranks for ties', async (context) => {
+test('innings completion finalizes partial and unstarted predictions without scoring them', async (context) => {
+  const predictions = [
+    { _id: 'partial', matchId: 'demo', cycleNumber: 3, innings: 1, overNumber: 2, predictedBucket: '6-10', status: 'locked', points: 0 },
+    { _id: 'unstarted', matchId: 'demo', cycleNumber: 3, innings: 1, overNumber: 3, predictedBucket: '0-5', status: 'pending', points: 0 },
+  ]
+  stubPredictionStore(context, predictions, [
+    { _id: { innings: 1, overNumber: 2 }, actualRuns: 7, legalBalls: 5 },
+  ])
+
+  const result = await predictionService.processBallForPredictions(
+    {
+      matchId: 'demo',
+      cycleNumber: 3,
+      innings: 1,
+      overNumber: 2,
+      ballNumber: 5,
+      legalBallNumber: 5,
+      deliveryType: 'normal',
+    },
+    { inningsEnded: true }
+  )
+
+  assert.deepEqual(result, { scored: 0, actualRuns: null, unavailable: 2 })
+  assert.deepEqual(
+    predictions.map(({ status, points, actualRuns, resultReason }) => ({
+      status,
+      points,
+      actualRuns,
+      resultReason,
+    })),
+    [
+      { status: 'unavailable', points: 0, actualRuns: 7, resultReason: 'innings-ended' },
+      { status: 'unavailable', points: 0, actualRuns: null, resultReason: 'innings-ended' },
+    ]
+  )
+
+  const repeated = await predictionService.finalizeUnfinishedPredictions(
+    { matchId: 'demo', cycleNumber: 3, innings: 1 },
+    'innings-ended'
+  )
+  assert.deepEqual(repeated, { scored: 0, unavailable: 0 })
+})
+
+test('match completion scores completed overs and voids only unfinished overs', async (context) => {
+  const predictions = [
+    { _id: 'complete', matchId: 'demo', cycleNumber: 4, innings: 1, overNumber: 1, predictedBucket: '6-10', status: 'pending', points: 0 },
+    { _id: 'partial', matchId: 'demo', cycleNumber: 4, innings: 2, overNumber: 1, predictedBucket: '0-5', status: 'locked', points: 0 },
+  ]
+  stubPredictionStore(context, predictions, [
+    { _id: { innings: 1, overNumber: 1 }, actualRuns: 8, legalBalls: 6 },
+    { _id: { innings: 2, overNumber: 1 }, actualRuns: 3, legalBalls: 4 },
+  ])
+
+  const result = await predictionService.processBallForPredictions(
+    {
+      matchId: 'demo',
+      cycleNumber: 4,
+      innings: 2,
+      overNumber: 1,
+      ballNumber: 4,
+      legalBallNumber: 4,
+      deliveryType: 'normal',
+    },
+    { inningsEnded: true, matchEnded: true }
+  )
+
+  assert.deepEqual(result, { scored: 1, actualRuns: null, unavailable: 1 })
+  assert.deepEqual(
+    predictions.map(({ status, points, actualRuns, resultReason }) => ({
+      status,
+      points,
+      actualRuns,
+      resultReason,
+    })),
+    [
+      { status: 'scored', points: 10, actualRuns: 8, resultReason: undefined },
+      { status: 'unavailable', points: 0, actualRuns: 3, resultReason: 'match-ended' },
+    ]
+  )
+})
+
+test('startup recovery finalizes predictions for an innings closed before restart', async (context) => {
+  const predictions = [
+    { _id: 'partial', matchId: 'demo', cycleNumber: 5, innings: 1, overNumber: 2, predictedBucket: '11+', status: 'pending', points: 0 },
+  ]
+  stub(context, Prediction, 'aggregate', async () => [{
+    _id: { matchId: 'demo', cycleNumber: 5, innings: 1, overNumber: 2 },
+  }])
+  stub(context, Match, 'findOne', () => matchQuery({
+    cycleNumber: 5,
+    status: 'live',
+    currentInnings: 2,
+    inningsScores: [{ innings: 1, runs: 54, wickets: 10 }],
+  }))
+  stubPredictionStore(context, predictions, [
+    { _id: { innings: 1, overNumber: 2 }, actualRuns: 5, legalBalls: 3 },
+  ])
+
+  const recovery = await predictionService.recoverCompletedPredictions()
+
+  assert.deepEqual(recovery, { checked: 1, scored: 0, unavailable: 1 })
+  assert.equal(predictions[0].status, 'unavailable')
+  assert.equal(predictions[0].actualRuns, 5)
+  assert.equal(predictions[0].resultReason, 'innings-ended')
+})
+
+test('startup recovery ignores innings summaries preserved from a previous demo cycle', async (context) => {
+  const predictions = [
+    { _id: 'current-cycle', matchId: 'demo', cycleNumber: 5, innings: 1, overNumber: 1, predictedBucket: '0-5', status: 'pending', points: 0 },
+  ]
+  stub(context, Prediction, 'aggregate', async () => [{
+    _id: { matchId: 'demo', cycleNumber: 5, innings: 1, overNumber: 1 },
+  }])
+  stub(context, Match, 'findOne', () => matchQuery({
+    cycleNumber: 5,
+    status: 'live',
+    currentInnings: 1,
+    inningsScores: [{ innings: 1, runs: 112, wickets: 5 }],
+  }))
+  stubPredictionStore(context, predictions, [
+    { _id: { innings: 1, overNumber: 1 }, actualRuns: 2, legalBalls: 1 },
+  ])
+
+  const recovery = await predictionService.recoverCompletedPredictions()
+
+  assert.deepEqual(recovery, { checked: 1, scored: 0, unavailable: 0 })
+  assert.equal(predictions[0].status, 'pending')
+})
+
+test('leaderboard breaks equal-point ties by correct predictions', async (context) => {
   const firstUser = new mongoose.Types.ObjectId()
   const tiedUser = new mongoose.Types.ObjectId()
   const thirdUser = new mongoose.Types.ObjectId()
@@ -407,7 +577,7 @@ test('leaderboard ranks total points and shares ranks for ties', async (context)
   ])
 
   const leaderboard = await predictionService.getMatchLeaderboard('demo')
-  assert.deepEqual(leaderboard.map(({ rank }) => rank), [1, 1, 3])
+  assert.deepEqual(leaderboard.map(({ rank }) => rank), [1, 2, 3])
   assert.equal(leaderboard[0].username, 'First')
   assert.equal(leaderboard[2].userId, thirdUser.toString())
 })

@@ -21,10 +21,10 @@ async function createPrediction(req, res, next) {
   try {
     const prediction = await submitPrediction({
       userId: req.user._id,
-      matchId: req.body.matchId,
+      matchId: req.body.matchId || req.params.id,
       innings: req.body.innings,
-      overNumber: req.body.overNumber,
-      predictedBucket: req.body.predictedBucket,
+      overNumber: req.body.overNumber ?? req.body.over,
+      predictedBucket: req.body.predictedBucket ?? req.body.bucket,
     })
     return res.status(201).json({ success: true, prediction })
   } catch (error) {

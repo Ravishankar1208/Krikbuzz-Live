@@ -174,7 +174,8 @@ test('ChatMessage has match chronology and idempotency indexes', () => {
     keys.matchId === 1 &&
     keys.userId === 1 &&
     keys.clientMessageId === 1 &&
-    options.unique
+    options.unique &&
+    options.partialFilterExpression.clientMessageId.$type === 'string'
   )))
 })
 
@@ -274,7 +275,7 @@ test('rejects messages for unknown matches', async (context) => {
   assert.equal(response.status, 404)
 })
 
-test('flags abusive or repetitive content for review without publishing it as approved', async (context) => {
+test('rejects abusive or repetitive content with 422 without storing or publishing it', async (context) => {
   const { request } = await setupApi(context)
   const records = installMessageStore(context)
   const response = await request({
@@ -282,9 +283,8 @@ test('flags abusive or repetitive content for review without publishing it as ap
     body: { message: 'I will kill you' },
     headers: { 'Idempotency-Key': 'flag-threat' },
   })
-  assert.equal(response.status, 201)
-  assert.equal(response.body.message.moderationStatus, 'flagged')
-  assert.equal(records[0].moderationStatus, 'flagged')
+  assert.equal(response.status, 422)
+  assert.equal(records.length, 0)
 })
 
 test('rejects repeated spam submissions without storing a duplicate record', async (context) => {

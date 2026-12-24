@@ -9,6 +9,34 @@ const ChatMessage = require('../models/Message')
 
 let connectionPromise
 
+async function initializeModelIndexes() {
+  const models = [
+    User,
+    PendingSignup,
+    Match,
+    Ball,
+    Commentary,
+    Prediction,
+    ChatMessage,
+  ]
+
+  for (const Model of models) {
+    try {
+      await Model.init()
+      console.log(`[MongoDB] indexes ready: ${Model.collection.name}`)
+    } catch (originalError) {
+      const error = new Error(`Index initialization failed for ${Model.collection.name}`)
+      error.name = 'IndexInitializationError'
+      error.code = originalError.code
+      error.codeName = originalError.codeName
+      error.modelName = Model.modelName
+      error.collectionName = Model.collection.name
+      error.originalError = originalError
+      throw error
+    }
+  }
+}
+
 async function connectDB() {
   const mongoUri = process.env.MONGO_URI
   if (!mongoUri) {
@@ -27,19 +55,7 @@ async function connectDB() {
         throw new Error('MongoDB connection failed. Check MONGO_URI and database network access.')
       }
 
-      try {
-        await Promise.all([
-          User.init(),
-          PendingSignup.init(),
-          Match.init(),
-          Ball.init(),
-          Commentary.init(),
-          Prediction.init(),
-          ChatMessage.init(),
-        ])
-      } catch (_error) {
-        throw new Error('MongoDB indexes could not be initialized. Check existing account data.')
-      }
+      await initializeModelIndexes()
     })().catch((error) => {
       connectionPromise = null
       throw error

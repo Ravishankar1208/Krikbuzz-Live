@@ -1,6 +1,9 @@
 const Ball = require('../models/Ball')
 const Commentary = require('../models/Commentary')
 const { publishCommentary } = require('../sockets/matchSocket')
+const { generateBallCommentary } = require('./aiService')
+
+const generationsInFlight = new Map()
 
 function formatRunCount(runs) {
   return `${runs} run${runs === 1 ? '' : 's'}`
@@ -51,21 +54,44 @@ function getCommentaryFields(ball) {
 }
 
 async function ensurePendingCommentary(ball) {
-  return Commentary.findOneAndUpdate(
-    { matchId: ball.matchId, seq: ball.seq },
-    {
-      $setOnInsert: {
-        ...getCommentaryFields(ball),
-        status: 'pending',
-        source: 'rule-based',
+  try {
+    return await Commentary.findOneAndUpdate(
+      { matchId: ball.matchId, seq: ball.seq },
+      {
+        $setOnInsert: {
+          ...getCommentaryFields(ball),
+          status: 'pending',
+          source: 'rule-based',
+        },
       },
-    },
-    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
-  )
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
+    )
+  } catch (error) {
+    if (error.code !== 11000) throw error
+    const existing = await Commentary.findOne({ matchId: ball.matchId, seq: ball.seq })
+    if (!existing) throw error
+    return existing
+  }
 }
 
-async function generateAndSaveCommentary(ball) {
-  await ensurePendingCommentary(ball)
+async function generateAndSaveCommentaryOnce(ball) {
+  const pending = await ensurePendingCommentary(ball)
+  if (pending.status === 'ready') return pending
+
+  const attempts = Math.min(3, (pending.attempts || 0) + 1)
+  await Commentary.updateOne(
+    { matchId: ball.matchId, seq: ball.seq },
+    { $set: { attempts } }
+  )
+
+  let text = null
+  let source = 'rule-based'
+  try {
+    text = await generateBallCommentary(ball)
+    source = 'ai'
+  } catch (_error) {
+    text = createCommentaryText(ball)
+  }
 
   const commentary = await Commentary.findOneAndUpdate(
     {
@@ -76,8 +102,8 @@ async function generateAndSaveCommentary(ball) {
     {
       $set: {
         status: 'ready',
-        text: createCommentaryText(ball),
-        source: 'rule-based',
+        text,
+        source,
       },
     },
     { returnDocument: 'after' }
@@ -87,6 +113,17 @@ async function generateAndSaveCommentary(ball) {
     publishCommentary(commentary.toObject())
   }
   return commentary
+}
+
+function generateAndSaveCommentary(ball) {
+  const key = `${ball.matchId}:${ball.seq}`
+  const existing = generationsInFlight.get(key)
+  if (existing) return existing
+
+  const generation = generateAndSaveCommentaryOnce(ball)
+    .finally(() => generationsInFlight.delete(key))
+  generationsInFlight.set(key, generation)
+  return generation
 }
 
 async function saveFailedCommentary(ball) {

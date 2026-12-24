@@ -41,12 +41,17 @@ const predictionSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['pending', 'locked', 'scored'],
+      enum: ['pending', 'locked', 'scored', 'unavailable'],
       default: 'pending',
     },
     actualRuns: {
       type: Number,
       min: 0,
+      default: null,
+    },
+    resultReason: {
+      type: String,
+      enum: ['innings-ended', 'match-ended'],
       default: null,
     },
   },
@@ -58,6 +63,8 @@ predictionSchema.index(
   { unique: true }
 );
 predictionSchema.index({ matchId: 1, points: -1 });
+predictionSchema.index({ status: 1, userId: 1, points: 1 });
+predictionSchema.index({ matchId: 1, status: 1, userId: 1, points: 1 });
 predictionSchema.index({
   matchId: 1,
   cycleNumber: 1,

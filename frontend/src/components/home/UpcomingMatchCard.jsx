@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { formatMatchDateTime } from '../../utils/matchDate.js'
 
 function getInitials(name = '') {
   return name
@@ -16,7 +17,9 @@ export default function UpcomingMatchCard({ match }) {
   }
 
   const teams = match.teams || []
-  const matchPath = `/matches/${match.matchId || match.id || 'demo'}`
+  const matchPath = match.matchId
+    ? `/matches/${encodeURIComponent(match.matchId)}`
+    : '/'
 
   return (
     <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -28,6 +31,11 @@ export default function UpcomingMatchCard({ match }) {
           Upcoming
         </span>
       </div>
+      {(match.tournament || match.seriesName || match.format) && (
+        <p className="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
+          {[match.tournament || match.seriesName, match.format].filter(Boolean).join(' · ')}
+        </p>
+      )}
 
       <div className="mt-5 space-y-3">
         {teams.length > 0 ? (
@@ -52,8 +60,8 @@ export default function UpcomingMatchCard({ match }) {
       </div>
 
       <div className="mt-5 border-t border-slate-100 pt-4 text-sm text-slate-600">
-        <p>{match.date || 'Date to be confirmed'}</p>
-        <p className="mt-1">{match.time || 'Time to be confirmed'}</p>
+        <p>{formatMatchDateTime(match.startingAt || match.date)}</p>
+        {match.venue && <p className="mt-1">{match.venue}</p>}
       </div>
 
       <Link
