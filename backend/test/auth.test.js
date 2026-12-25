@@ -55,8 +55,7 @@ function createResponse() {
   }
 }
 
-test('signup hashes passwords, sends a verification code, and creates a fan session after verification', async (context) => {
-  let pendingSignup
+test('signup immediately creates a fan session and returns a JWT', async (context) => {
   let createdUserData
   const userId = new mongoose.Types.ObjectId()
   const user = {
@@ -69,17 +68,6 @@ test('signup hashes passwords, sends a verification code, and creates a fan sess
   }
 
   stub(context, User, 'exists', async () => false)
-  stub(context, PendingSignup, 'findOne', () => ({
-    select: async () => null,
-  }))
-  stub(context, PendingSignup, 'create', async (data) => {
-    pendingSignup = { ...data, _id: new mongoose.Types.ObjectId() }
-    return pendingSignup
-  })
-  stub(context, PendingSignup, 'findOneAndUpdate', () => ({
-    select: async () => ({ ...pendingSignup, attemptCount: 1 }),
-  }))
-  stub(context, PendingSignup, 'deleteOne', async () => ({ deletedCount: 1 }))
   stub(context, User, 'createVerified', async (data) => {
     createdUserData = data
     return user
@@ -94,35 +82,17 @@ test('signup hashes passwords, sends a verification code, and creates a fan sess
     },
   }, signupResponse)
 
-  assert.equal(signupResponse.statusCode, 202)
-  assert.equal(signupResponse.body.email, 'fan@example.test')
-  assert.equal(signupResponse.body.token, null)
-  assert.equal(signupResponse.body.user, null)
-  assert.equal(signupResponse.body.verificationRequired, true)
-  assert.match(deliveredOtp, /^\d{6}$/)
-  assert.equal(signupResponse.body.otp, undefined)
-  assert.notEqual(pendingSignup.passwordHash, 'ValidPass1!')
-  assert.equal(await bcrypt.compare('ValidPass1!', pendingSignup.passwordHash), true)
-  assert.equal(await bcrypt.compare(deliveredOtp, pendingSignup.otpHash), true)
-
-  PendingSignup.findOne = () => ({
-    select: async () => pendingSignup,
-  })
-  const verificationResponse = createResponse()
-  await authController.verifySignupOtp({
-    body: { email: 'fan@example.test', otp: deliveredOtp },
-  }, verificationResponse)
-
-  assert.equal(verificationResponse.statusCode, 201)
-  assert.equal(verificationResponse.body.user.role, 'fan')
-  assert.equal(String(verificationResponse.body.user.id), String(userId))
-  assert.equal(createdUserData.passwordHash, pendingSignup.passwordHash)
+  assert.equal(signupResponse.statusCode, 201)
+  assert.equal(typeof signupResponse.body.token, 'string')
+  assert.equal(signupResponse.body.user.role, 'fan')
+  assert.equal(String(signupResponse.body.user.id), String(userId))
+  assert.equal(await bcrypt.compare('ValidPass1!', createdUserData.passwordHash), true)
   assert.equal(
-    jwt.verify(verificationResponse.body.token, testJwtSecret).sub,
+    jwt.verify(signupResponse.body.token, testJwtSecret).sub,
     String(userId)
   )
-  assert.equal(verificationResponse.cookieValue.name, 'token')
-  assert.equal(verificationResponse.cookieValue.options.httpOnly, true)
+  assert.equal(signupResponse.cookieValue.name, 'token')
+  assert.equal(signupResponse.cookieValue.options.httpOnly, true)
 })
 
 test('direct signup compatibility creates only fan accounts and returns a JWT', async (context) => {

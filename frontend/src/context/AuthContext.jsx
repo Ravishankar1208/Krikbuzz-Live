@@ -40,7 +40,8 @@ export function AuthProvider({ children }) {
   }
 
   async function signup(details) {
-    const { data } = await api.post('/auth/send-signup-otp', details)
+    const { data } = await api.post('/auth/signup', details)
+    if (data?.user) setUser(data.user)
     setAuthError('')
     return data
   }

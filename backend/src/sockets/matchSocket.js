@@ -7,6 +7,7 @@ const Commentary = require('../models/Commentary')
 const Match = require('../models/Match')
 const User = require('../models/User')
 const { COOKIE_NAME } = require('../utils/generateToken')
+const { subscribeMatch, publishMatchEvent } = require('../services/redisPubSubService')
 
 const clientsByMatch = new Map()
 const leaderboardClients = new Set()
@@ -163,6 +164,7 @@ async function validateMatchConnection(requestUrl, headers = {}) {
 const REPLAY_BATCH_SIZE = 100
 const REPLAY_BATCH_DELAY_MS = 5
 const REPLAY_BUFFER_LIMIT_BYTES = 1024 * 1024
+const REPLAY_BUFFER_MAX_WAIT_MS = 1000
 
 function removeClient(clientState) {
   if (!clientState.active) return
@@ -233,6 +235,8 @@ function createScoreSnapshot(match) {
   const source = typeof match.toObject === 'function' ? match.toObject() : match
   const fields = [
     'matchId',
+    'cycleNumber',
+    'cycleStartSeq',
     'status',
     'currentInnings',
     'currentScore',
@@ -326,11 +330,18 @@ async function replayBalls(clientState, since) {
   async function sendReplayBatch(replayEvents, sender) {
     for (let index = 0; index < replayEvents.length; index += REPLAY_BATCH_SIZE) {
       if (!clientState.active) return
+      let waitedMs = 0
       while (
         clientState.socket.readyState === WebSocket.OPEN &&
         clientState.socket.bufferedAmount > REPLAY_BUFFER_LIMIT_BYTES
       ) {
+        if (waitedMs >= REPLAY_BUFFER_MAX_WAIT_MS) {
+          clientState.socket.close(1013, 'Replay buffer backpressure limit exceeded')
+          removeClient(clientState)
+          return
+        }
         await new Promise((resolve) => setTimeout(resolve, REPLAY_BATCH_DELAY_MS))
+        waitedMs += REPLAY_BATCH_DELAY_MS
       }
       const batch = replayEvents.slice(index, index + REPLAY_BATCH_SIZE)
       for (const event of batch) {
@@ -352,13 +363,21 @@ async function replayBalls(clientState, since) {
     .sort((left, right) => left.createdAt - right.createdAt)
   await sendReplayBatch(chatEvents, (state, event) => sendJson(state, event.json))
 
+  const finalPendingBalls = [...clientState.pending.values()]
+    .filter((event) => event.seq > since)
+    .sort((left, right) => left.seq - right.seq)
+  for (const event of finalPendingBalls) {
+    if (!clientState.active) return
+    sendEvent(clientState, event)
+  }
+
   clientState.pending.clear()
   clientState.pendingCommentary.clear()
   clientState.pendingChat.clear()
   clientState.replaying = false
 }
 
-function handleMatchConnection(socket, {
+async function handleMatchConnection(socket, {
   matchId,
   since,
   cycleNumber = 1,
@@ -390,6 +409,43 @@ function handleMatchConnection(socket, {
       clientsByMatch.set(matchId, clients)
     }
     clients.add(clientState)
+
+    await subscribeMatch(matchId, (event) => {
+      const remoteClients = clientsByMatch.get(matchId)
+      if (!remoteClients) return
+      if (event?.type === 'ball' && Number.isSafeInteger(event.seq)) {
+        const remoteEvent = { seq: event.seq, json: JSON.stringify(event) }
+        for (const remoteClient of remoteClients) {
+          if (!remoteClient.active || !remoteClient.channels.has('match')) continue
+          if (remoteClient.replaying) remoteClient.pending.set(event.seq, remoteEvent)
+          else sendEvent(remoteClient, remoteEvent)
+        }
+        return
+      }
+      if (event?.type === 'match.update') {
+        for (const remoteClient of remoteClients) {
+          if (remoteClient.active && remoteClient.channels.has('match')) {
+            sendJson(remoteClient, JSON.stringify(event))
+          }
+        }
+        return
+      }
+      if (event?.type === 'commentary') {
+        for (const remoteClient of remoteClients) {
+          if (remoteClient.active && remoteClient.channels.has('match')) {
+            sendJson(remoteClient, JSON.stringify(event))
+          }
+        }
+        return
+      }
+      if (event?.type === 'chat.message' || event?.type === 'chat.moderation') {
+        for (const remoteClient of remoteClients) {
+          if (remoteClient.active && remoteClient.channels.has('chat')) {
+            sendJson(remoteClient, JSON.stringify(event))
+          }
+        }
+      }
+    })
   }
 
   socket.on('close', () => removeClient(clientState))
@@ -423,22 +479,26 @@ function publishBall(ball, match) {
   }
 
   const clients = clientsByMatch.get(ball.matchId)
-  if (!clients) return 0
-
   const event = createBallEvent(ball, match, Date.now())
   let recipientCount = 0
 
-  for (const clientState of clients) {
-    if (!clientState.channels.has('match')) continue
-    if (!clientState.active || event.seq <= clientState.lastSentSeq) continue
+  if (clients) {
+    for (const clientState of clients) {
+      if (!clientState.channels.has('match')) continue
+      if (!clientState.active || event.seq <= clientState.lastSentSeq) continue
 
-    if (clientState.replaying) {
-      clientState.pending.set(event.seq, event)
-      recipientCount += 1
-    } else if (sendEvent(clientState, event)) {
-      recipientCount += 1
+      if (clientState.replaying) {
+        clientState.pending.set(event.seq, event)
+        recipientCount += 1
+      } else if (sendEvent(clientState, event)) {
+        recipientCount += 1
+      }
     }
   }
+  const redisPayload = JSON.parse(event.json)
+  void publishMatchEvent(ball.matchId, redisPayload).catch((error) => {
+    console.error(`[Redis] ball publish failed: ${error.name || 'Error'}`)
+  })
 
   return recipientCount
 }
@@ -449,7 +509,6 @@ function publishMatchUpdate(match) {
   }
 
   const clients = clientsByMatch.get(match.matchId)
-  if (!clients) return 0
   const score = createScoreSnapshot(match)
   const json = JSON.stringify({
     type: 'match.update',
@@ -458,11 +517,16 @@ function publishMatchUpdate(match) {
     score,
   })
   let recipientCount = 0
-  for (const clientState of clients) {
-    if (clientState.active && clientState.channels.has('match') && sendJson(clientState, json)) {
-      recipientCount += 1
+  if (clients) {
+    for (const clientState of clients) {
+      if (clientState.active && clientState.channels.has('match') && sendJson(clientState, json)) {
+        recipientCount += 1
+      }
     }
   }
+  void publishMatchEvent(match.matchId, JSON.parse(json)).catch((error) => {
+    console.error(`[Redis] match-update publish failed: ${error.name || 'Error'}`)
+  })
   return recipientCount
 }
 
@@ -479,21 +543,24 @@ function publishCommentary(commentary) {
   }
 
   const clients = clientsByMatch.get(commentary.matchId)
-  if (!clients) return 0
-
   const event = createCommentaryEvent(commentary)
   let recipientCount = 0
 
-  for (const clientState of clients) {
-    if (!clientState.channels.has('match')) continue
-    if (!clientState.active) continue
-    if (clientState.replaying) {
-      clientState.pendingCommentary.set(event.seq, event)
-      recipientCount += 1
-    } else if (sendCommentaryEvent(clientState, event)) {
-      recipientCount += 1
+  if (clients) {
+    for (const clientState of clients) {
+      if (!clientState.channels.has('match')) continue
+      if (!clientState.active) continue
+      if (clientState.replaying) {
+        clientState.pendingCommentary.set(event.seq, event)
+        recipientCount += 1
+      } else if (sendCommentaryEvent(clientState, event)) {
+        recipientCount += 1
+      }
     }
   }
+
+  const redisPayload = JSON.parse(event.json)
+  void publishMatchEvent(commentary.matchId, redisPayload)
 
   return recipientCount
 }
@@ -519,23 +586,25 @@ function publishChatMessage(message, type = 'chat.message') {
   }
 
   const clients = clientsByMatch.get(message.matchId)
-  if (!clients) return 0
 
   let recipientCount = 0
-  for (const clientState of clients) {
-    if (!clientState.active || !clientState.userId || !clientState.channels.has('chat')) continue
-    if (
-      message.moderationStatus === 'flagged' &&
-      clientState.userId !== String(message.userId) &&
-      clientState.userRole !== 'admin'
-    ) continue
-    if (clientState.replaying) {
-      clientState.pendingChat.set(event.id, event)
-      recipientCount += 1
-    } else if (sendJson(clientState, event.json)) {
-      recipientCount += 1
+  if (clients) {
+    for (const clientState of clients) {
+      if (!clientState.active || !clientState.userId || !clientState.channels.has('chat')) continue
+      if (
+        message.moderationStatus === 'flagged' &&
+        clientState.userId !== String(message.userId) &&
+        clientState.userRole !== 'admin'
+      ) continue
+      if (clientState.replaying) {
+        clientState.pendingChat.set(event.id, event)
+        recipientCount += 1
+      } else if (sendJson(clientState, event.json)) {
+        recipientCount += 1
+      }
     }
   }
+  void publishMatchEvent(message.matchId, JSON.parse(event.json))
   return recipientCount
 }
 

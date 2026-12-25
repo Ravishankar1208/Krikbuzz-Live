@@ -23,8 +23,8 @@ async function createPrediction(req, res, next) {
       userId: req.user._id,
       matchId: req.params.id,
       innings: req.body.innings,
-      overNumber: req.body.overNumber ?? req.body.over,
-      predictedBucket: req.body.predictedBucket ?? req.body.bucket,
+      overNumber: req.body.over ?? req.body.overNumber,
+      predictedBucket: req.body.bucket ?? req.body.predictedBucket,
     })
     return res.status(201).json({ success: true, prediction })
   } catch (error) {

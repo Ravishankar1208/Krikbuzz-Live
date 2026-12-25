@@ -725,6 +725,23 @@ test('AI moderation blocks obvious abuse and allows normal cricket discussion', 
   }
 })
 
+test('AI moderation provider failure allows normal chat after local safety checks', async () => {
+  const originalApiKey = process.env.AI_API_KEY
+  const originalFetch = global.fetch
+  process.env.AI_API_KEY = 'test-provider-key'
+  global.fetch = async () => {
+    throw new Error('provider unavailable')
+  }
+  try {
+    const allowed = await aiService.moderateMessage('Great cover drive!')
+    assert.equal(allowed.allowed, true)
+  } finally {
+    global.fetch = originalFetch
+    if (originalApiKey === undefined) delete process.env.AI_API_KEY
+    else process.env.AI_API_KEY = originalApiKey
+  }
+})
+
 test('commentary persists once per saved ball and falls back when AI generation fails', async (context) => {
   const originalFindOneAndUpdate = Commentary.findOneAndUpdate
   const originalUpdateOne = Commentary.updateOne

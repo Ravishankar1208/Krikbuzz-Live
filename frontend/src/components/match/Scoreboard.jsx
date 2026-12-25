@@ -71,12 +71,39 @@ export default function Scoreboard({
     .filter((innings) => Number.isInteger(innings.innings))
     .sort((left, right) => left.innings - right.innings)
   const availableInnings = [...completedInnings]
-  const activeInnings = selectedInnings != null
-    ? selectedInnings
-    : (Number.isInteger(score?.currentInnings)
+  if (
+    score?.status === 'live' &&
+    Number.isInteger(score.currentInnings) &&
+    !availableInnings.some((innings) => innings.innings === score.currentInnings)
+  ) {
+    availableInnings.push({
+      innings: score.currentInnings,
+      battingTeamIndex: (score.currentInnings - 1) % teams.length,
+      runs: score.currentScore ?? 0,
+      wickets: score.wickets ?? 0,
+      legalBalls: score.legalBalls ?? 0,
+      overs: score.overs ?? 0,
+    })
+  }
+  const activeInnings = Number.isInteger(score?.currentInnings)
+    ? (score.status === 'live'
       ? score.currentInnings
+      : (selectedInnings != null ? selectedInnings : score.currentInnings))
+    : (selectedInnings != null
+      ? selectedInnings
       : availableInnings.at(-1)?.innings)
-  const activeSummary = availableInnings.find((innings) => innings.innings === activeInnings)
+  const storedActiveSummary = availableInnings.find((innings) => innings.innings === activeInnings)
+  const activeSummary = score?.status === 'live' && activeInnings === score.currentInnings
+    ? {
+        ...storedActiveSummary,
+        innings: score.currentInnings,
+        battingTeamIndex: (score.currentInnings - 1) % teams.length,
+        runs: score.currentScore ?? 0,
+        wickets: score.wickets ?? 0,
+        legalBalls: score.legalBalls ?? 0,
+        overs: score.overs ?? 0,
+      }
+    : storedActiveSummary
   const activeTeam = teams[activeSummary?.battingTeamIndex ?? battingTeamIndex]
   const activeBalls = balls.filter((ball) => ball.innings === activeInnings)
   const inningsDetails = aggregateInningsBalls(activeBalls)

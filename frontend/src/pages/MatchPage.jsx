@@ -42,6 +42,10 @@ export default function MatchPage() {
       .map((item) => item.innings)
       .filter(Number.isInteger)
       .sort((left, right) => left - right)
+    if (match.status === 'live' && Number.isInteger(match.currentInnings)) {
+      setSelectedInnings(match.currentInnings)
+      return
+    }
     if (innings.length === 0) {
       setSelectedInnings(null)
       return
@@ -81,9 +85,17 @@ export default function MatchPage() {
         const matchResponse = matchResult.value
         const ballsResponse = ballsResult.value
         const matchRecord = matchResponse.data.match
-        const initialBalls = ballsResponse.data.balls || []
+        const allInitialBalls = ballsResponse.data.balls || []
+        const initialBalls = allInitialBalls.filter((ball) =>
+          !Number.isSafeInteger(matchRecord.cycleNumber) ||
+          !Number.isSafeInteger(ball.cycleNumber) ||
+          ball.cycleNumber === matchRecord.cycleNumber
+        )
         const initialCommentary = commentaryResult.status === 'fulfilled'
-          ? commentaryResult.value.data.commentary || []
+          ? (commentaryResult.value.data.commentary || []).filter((entry) =>
+              !Number.isSafeInteger(matchRecord.cycleStartSeq) ||
+              entry.seq >= matchRecord.cycleStartSeq
+            )
           : []
 
         if (active) {
@@ -120,11 +132,20 @@ export default function MatchPage() {
     api.get(`/matches/${encodeURIComponent(id)}`)
       .then(({ data }) => {
         if (data.match) {
-          setMatch((currentMatch) => (
-            currentMatch && currentMatch.lastBallSeq > data.match.lastBallSeq
+          setMatch((currentMatch) => {
+            const cycleChanged = currentMatch &&
+              Number.isSafeInteger(currentMatch.cycleNumber) &&
+              Number.isSafeInteger(data.match.cycleNumber) &&
+              data.match.cycleNumber > currentMatch.cycleNumber
+            if (cycleChanged) {
+              setBalls([])
+              setCommentaryEntries([])
+              setSelectedInnings(data.match.currentInnings || 1)
+            }
+            return currentMatch && currentMatch.lastBallSeq > data.match.lastBallSeq
               ? currentMatch
               : data.match
-          ))
+          })
           setScoreError('')
         }
       })
@@ -139,8 +160,14 @@ export default function MatchPage() {
   const refreshCommentary = useCallback(() => {
     api.get(`/matches/${encodeURIComponent(id)}/commentary`)
       .then(({ data }) => {
+        const cycleStartSeq = match?.cycleStartSeq || 1
         setCommentaryEntries((currentEntries) => (
-          mergeCommentaryEntries(currentEntries, data.commentary || [])
+          mergeCommentaryEntries(
+            currentEntries,
+            (data.commentary || []).filter((entry) =>
+              entry.seq >= cycleStartSeq
+            )
+          )
         ))
         setCommentaryError('')
       })
@@ -150,7 +177,7 @@ export default function MatchPage() {
           'Commentary could not be refreshed.'
         )
       })
-  }, [id])
+  }, [id, match?.cycleStartSeq])
 
   const refreshBalls = useCallback((since = 0) => {
     api.get(`/matches/${encodeURIComponent(id)}/balls`, {
@@ -159,9 +186,16 @@ export default function MatchPage() {
       .then(({ data }) => {
         const incomingBalls = Array.isArray(data.balls) ? data.balls : []
         if (incomingBalls.length === 0) return
+        const cycleNumber = match?.cycleNumber
+        const currentCycleBalls = incomingBalls.filter((ball) =>
+          !Number.isSafeInteger(cycleNumber) ||
+          !Number.isSafeInteger(ball.cycleNumber) ||
+          ball.cycleNumber === cycleNumber
+        )
+        if (currentCycleBalls.length === 0) return
         setBalls((currentBalls) => {
           const ballsBySeq = new Map(currentBalls.map((ball) => [ball.seq, ball]))
-          incomingBalls.forEach((ball) => ballsBySeq.set(ball.seq, ball))
+          currentCycleBalls.forEach((ball) => ballsBySeq.set(ball.seq, ball))
           return [...ballsBySeq.values()].sort((left, right) => left.seq - right.seq)
         })
         setScoreError('')
@@ -172,7 +206,7 @@ export default function MatchPage() {
           'New delivery updates could not be loaded.'
         )
       })
-  }, [id])
+  }, [id, match?.cycleNumber])
 
   useEffect(() => {
     if (match?.status !== 'live') return undefined
@@ -185,6 +219,25 @@ export default function MatchPage() {
   }, [match?.status, latestSeq, refreshMatch, refreshBalls, refreshCommentary])
 
   const handleBall = useCallback((ball, scoreSnapshot) => {
+    if (
+      Number.isSafeInteger(match?.cycleNumber) &&
+      Number.isSafeInteger(ball.cycleNumber) &&
+      ball.cycleNumber !== match.cycleNumber
+    ) {
+      return
+    }
+    if (
+      scoreSnapshot &&
+      Number.isSafeInteger(match?.cycleNumber) &&
+      Number.isSafeInteger(scoreSnapshot.cycleNumber) &&
+      scoreSnapshot.cycleNumber !== match.cycleNumber
+    ) {
+      setBalls([])
+      setCommentaryEntries([])
+      setSelectedInnings(scoreSnapshot.currentInnings || 1)
+      setMatch((currentMatch) => ({ ...currentMatch, ...scoreSnapshot }))
+      return
+    }
     setBalls((currentBalls) => {
       if (currentBalls.some((currentBall) => currentBall.seq === ball.seq)) {
         return currentBalls
@@ -213,7 +266,7 @@ export default function MatchPage() {
       ))
       setScoreError('')
     }
-  }, [id])
+  }, [id, match?.cycleNumber])
 
   const handleCommentary = useCallback((commentary) => {
     setCommentaryEntries((currentEntries) => (

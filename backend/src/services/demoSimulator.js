@@ -334,27 +334,15 @@ async function releaseSimulatorLease() {
 }
 
 async function cleanupLegacyDemoArchives() {
-  if (Match.db.readyState !== 1) return
-  const archivedMatches = await Match.find({ matchId: /^demo-cycle-/ })
-    .select('matchId')
-    .lean()
-  if (archivedMatches.length === 0) return
-  const archivedIds = archivedMatches.map((match) => match.matchId)
-  await Ball.deleteMany({ matchId: { $in: archivedIds } })
-  await Commentary.deleteMany({ matchId: { $in: archivedIds } })
-  await Match.deleteMany({ matchId: { $in: archivedIds } })
-  console.log(`[Demo cleanup] removed ${archivedMatches.length} legacy demo archive matches`)
+  // Historical demo balls and commentary are intentionally preserved.
+  // Legacy archive cleanup is disabled so replay remains complete across cycles.
+  return
 }
 
 async function resetDemoMatchForNextCycle(completedMatch) {
   if (!completedMatch) return false
   const current = await Match.findOne({ matchId: MATCH_ID }).lean()
   if (!current || current.status !== 'completed') return false
-
-  await Promise.all([
-    Ball.deleteMany({ matchId: MATCH_ID }),
-    Commentary.deleteMany({ matchId: MATCH_ID }),
-  ])
 
   const nextCycle = (current.cycleNumber || 1) + 1
   const nextSequence = current.lastBallSeq || 0

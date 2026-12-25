@@ -48,7 +48,7 @@ service is authoritative for totals, wickets, legal-ball counts, overs, run
 rate, innings changes, and the chase target.
 
 The simulator starts a delivery immediately and then schedules deliveries at
-2500 ms intervals without overlapping a previous delivery. It saves each Ball,
+1000 ms intervals without overlapping a previous delivery. It saves each Ball,
 updates the Match score, and only then publishes the ball event. On startup,
 the simulator rebuilds the active demo score from persisted balls. A completed
 demo remains completed because this module does not include a simulator reset
@@ -93,3 +93,44 @@ the `demo` match and `demo-cycle-*` archives. Admin users can trigger a manual
 sync with `POST /api/matches/sync-real` only while `MATCH_DATA_MODE=real`.
 Automatic polling defaults to 60 seconds and can be changed with
 `SPORTMONKS_POLL_INTERVAL_MS` (bounded between 30 and 300 seconds).
+
+## API contracts
+
+- `GET /api/health` → `{ "status": "ok" }`
+- `POST /api/auth/signup` → `{ "token": "...", "user": {...} }`
+- `POST /api/auth/login` → `{ "token": "...", "user": {...} }`
+- `GET /api/matches`
+- `GET /api/matches/:id/balls?since=<seq>`
+- `POST /api/matches/:id/predictions`
+- `GET /api/matches/:id/leaderboard`
+- `POST /api/matches/:id/chat`
+- `POST /api/matches/:id/ask`
+- `POST /api/matches/:id/simulate` (admin only)
+
+Protected APIs accept either the signed `token` cookie or an
+`Authorization: Bearer <JWT>` header.
+
+## Redis multi-instance setup
+
+Set `REDIS_URL=redis://127.0.0.1:6379` to enable match-event pub/sub across
+backend instances. Redis is optional; if it is unavailable, each instance
+continues delivering local WebSocket events without Redis.
+
+Start Redis locally with:
+
+```bash
+docker compose up -d redis
+```
+
+Start the frontend and backend separately:
+
+```bash
+cd backend
+npm install
+npm start
+
+cd ../frontend
+npm install
+npm run build
+npm run dev
+```

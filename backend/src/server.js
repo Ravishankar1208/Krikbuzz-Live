@@ -11,6 +11,7 @@ const { startSportmonksSync, stopSportmonksSync } = require('./services/sportmon
 const { recoverCompletedPredictions } = require('./services/predictionService')
 const { verifyEmailConfiguration } = require('./services/emailService')
 const { getServerListenErrorMessage } = require('./utils/serverListenError')
+const { closeRedis } = require('./services/redisPubSubService')
 
 const port = process.env.PORT || 5000
 const server = http.createServer(app)
@@ -147,6 +148,7 @@ async function shutdown(signal) {
   console.log(`[Server] received ${signal}; shutting down`)
   await stopSportmonksSync()
   await stopDemoSimulator()
+  await closeRedis()
   server.close(() => {
     process.exit(0)
   })

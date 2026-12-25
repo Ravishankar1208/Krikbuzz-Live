@@ -47,7 +47,7 @@ async function createChatMessage(req, res, next) {
     const result = await createMessage({
       matchId: req.params.matchId || req.params.id,
       user: req.user,
-      message: req.body.message ?? req.body.text,
+      message: req.body.text ?? req.body.message,
       clientMessageId: req.get('Idempotency-Key') ||
         (req.params.id ? randomUUID() : undefined),
     })

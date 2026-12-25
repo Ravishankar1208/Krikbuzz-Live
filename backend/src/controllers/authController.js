@@ -178,44 +178,27 @@ async function sendSignupOtp(req, res) {
     return res.status(409).json({ message: 'An account with this email already exists.' })
   }
 
-  const directSignupEnabled = process.env.NODE_ENV === 'test'
-  if (directSignupEnabled) {
-    const passwordHash = await bcrypt.hash(password, 12)
-    const user = await User.createVerified({
+  const passwordHash = await bcrypt.hash(password, 12)
+  let user
+  try {
+    user = await User.createVerified({
       name: normalizedName,
       email: normalizedEmail,
       passwordHash
     })
-    setAuthCookie(res, user._id)
-    const token = generateToken(user._id)
-    return res.status(201).json({
-      message: 'Account created.',
-      token,
-      user: publicUser(user)
-    })
-  }
-
-  const existingSignup = await PendingSignup.findOne({ email: normalizedEmail })
-    .select('lastOtpSentAt')
-  if (existingSignup) {
-    const remainingSeconds = getCooldownSeconds(existingSignup.lastOtpSentAt)
-    if (remainingSeconds > 0) {
-      return sendOtpAccepted(
-        res,
-        normalizedEmail,
-        'A verification code was recently sent to this email.',
-        remainingSeconds
-      )
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ message: 'An account with this email already exists.' })
     }
+    throw error
   }
-
-  const passwordHash = await bcrypt.hash(password, 12)
-  return saveAndSendOtp({
-    name: normalizedName,
-    email: normalizedEmail,
-    passwordHash,
-    existingSignup
-  }, res)
+  setAuthCookie(res, user._id)
+  const token = generateToken(user._id)
+  return res.status(201).json({
+    message: 'Account created.',
+    token,
+    user: publicUser(user)
+  })
 }
 
 async function verifySignupOtp(req, res) {

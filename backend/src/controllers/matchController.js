@@ -361,7 +361,7 @@ async function getMatch(req, res, next) {
         }
       : { matchId: req.params.id }
     const match = await Match.findOne(filter)
-      .select('matchId provider providerFixtureId providerName tournament seriesName format startingAt venue teams status currentInnings currentScore legalBalls wickets overs currentRunRate currentTarget oversPerInnings battingTeamIndex bowlingTeamIndex currentBatsman nonStriker currentBowler lastBallSeq inningsScores winner result completedAt createdAt updatedAt -_id')
+      .select('matchId provider providerFixtureId providerName tournament seriesName format startingAt venue teams status cycleNumber cycleStartSeq currentInnings currentScore legalBalls wickets overs currentRunRate currentTarget oversPerInnings battingTeamIndex bowlingTeamIndex currentBatsman nonStriker currentBowler lastBallSeq inningsScores winner result completedAt createdAt updatedAt -_id')
       .lean()
 
     if (!match) {
@@ -409,9 +409,6 @@ async function getMatchBalls(req, res, next) {
     const ballFilter = {
       matchId: req.params.id,
       seq: { $gt: since },
-    }
-    if (req.params.id === 'demo' && match.status === 'live') {
-      ballFilter.cycleNumber = match.cycleNumber || 1
     }
     const balls = await Ball.find(ballFilter)
       .sort({ seq: 1 })

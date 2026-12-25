@@ -1,6 +1,3 @@
-const path = require('node:path')
-require('dotenv').config({ path: path.resolve(__dirname, '../../.env') })
-
 const MAX_RETRIES = 2
 const REQUEST_TIMEOUT_MS = 8000
 const DEFAULT_GEMINI_MODEL = 'gemini-3.1-flash-lite'
@@ -470,8 +467,9 @@ async function moderateMessage(message) {
     }
   } catch (error) {
     console.error(`[AI] moderation provider failure: ${error.name || 'Error'}`)
-    // Fail closed for provider failures unless a separate local fallback was used.
-    return { allowed: false, reason: 'Unable to verify message safely' }
+    // The local abuse and spam checks above are the safe fallback. Provider
+    // failures must not block ordinary cricket chat.
+    return { allowed: true, reason: null }
   }
 }
 

@@ -287,7 +287,7 @@ test('demo startup does not save an unchanged match document', async (context) =
   assert.equal(upsertOptions.timestamps, false)
 })
 
-test('completed demo data cleanup is scoped and creates a fresh demo cycle', async (context) => {
+test('completed demo data cleanup preserves history and creates a fresh demo cycle', async (context) => {
   const originalMatchFindOne = Match.findOne
   const originalMatchFindOneAndUpdate = Match.findOneAndUpdate
   const originalBallDeleteMany = Ball.deleteMany
@@ -311,19 +311,19 @@ test('completed demo data cleanup is scoped and creates a fresh demo cycle', asy
     lastBallSeq: 240,
   })
 
-  let ballFilter
-  let commentaryFilter
   let resetUpdate
   Match.findOne = () => ({
     lean: async () => completed.toObject(),
   })
-  Ball.deleteMany = async (filter) => {
-    ballFilter = filter
-    return { acknowledged: true, deletedCount: 240 }
+  let deletedBalls = false
+  let deletedCommentary = false
+  Ball.deleteMany = async () => {
+    deletedBalls = true
+    return { acknowledged: true, deletedCount: 0 }
   }
-  CommentaryModel.deleteMany = async (filter) => {
-    commentaryFilter = filter
-    return { acknowledged: true, deletedCount: 240 }
+  CommentaryModel.deleteMany = async () => {
+    deletedCommentary = true
+    return { acknowledged: true, deletedCount: 0 }
   }
   Match.findOneAndUpdate = async (_filter, update) => {
     resetUpdate = update
@@ -344,8 +344,8 @@ test('completed demo data cleanup is scoped and creates a fresh demo cycle', asy
   })
 
   assert.equal(await cleanupCompletedDemoData(completed), true)
-  assert.deepEqual(ballFilter, { matchId: 'demo' })
-  assert.deepEqual(commentaryFilter, { matchId: 'demo' })
+  assert.equal(deletedBalls, false)
+  assert.equal(deletedCommentary, false)
   assert.equal(resetUpdate.$set.status, 'live')
   assert.equal(resetUpdate.$set.currentInnings, 1)
   assert.equal(resetUpdate.$set.lastBallSeq, 240)
@@ -573,6 +573,47 @@ test('demo ball write failure is rolled back and is not broadcast', async (conte
   )
   assert.equal(deleted, true)
   assert.equal(published, false)
+})
+
+test('demo ball history survives cycle restart and reconnect replay spans cycles', async (context) => {
+  const originalMatchFindOne = Match.findOne
+  const originalBallFind = Ball.find
+  let receivedBallFilter
+
+  Match.findOne = () => ({
+    select() { return this },
+    async lean() {
+      return { matchId: 'demo', cycleNumber: 2, cycleStartSeq: 241, status: 'live' }
+    },
+  })
+  Ball.find = (filter) => {
+    receivedBallFilter = filter
+    return {
+      sort() { return this },
+      async lean() {
+        return [
+          { matchId: 'demo', cycleNumber: 1, seq: 240, innings: 2, overNumber: 20 },
+          { matchId: 'demo', cycleNumber: 2, seq: 241, innings: 1, overNumber: 1 },
+          { matchId: 'demo', cycleNumber: 2, seq: 242, innings: 1, overNumber: 1 },
+        ].filter((ball) => ball.seq > filter.seq.$gt)
+      },
+    }
+  }
+
+  context.after(() => {
+    Match.findOne = originalMatchFindOne
+    Ball.find = originalBallFind
+  })
+
+  const response = { statusCode: null, body: null, status(code) { this.statusCode = code; return this }, json(body) { this.body = body; return this } }
+  const { getMatchBalls } = require('../src/controllers/matchController')
+  await getMatchBalls({ params: { id: 'demo' }, query: { since: '239' } }, response, (error) => {
+    throw error
+  })
+
+  assert.equal(response.statusCode, 200)
+  assert.equal(receivedBallFilter.cycleNumber, undefined)
+  assert.deepEqual(response.body.balls.map((ball) => ball.seq), [240, 241, 242])
 })
 
 test('match details are returned by matchId and missing matches return 404', async (context) => {

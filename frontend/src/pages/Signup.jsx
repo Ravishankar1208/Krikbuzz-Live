@@ -83,13 +83,10 @@ export default function Signup() {
         email: normalizedEmail,
         password
       })
-      setEmail(response.email || normalizedEmail)
-      setExpiryMinutes(response.expiresInMinutes ?? 5)
-      setResendCooldown(response.resendCooldownSeconds ?? 60)
-      setPassword('')
-      setConfirmPassword('')
-      setOtp('')
-      setStep('verify')
+      if (response?.token && response?.user) {
+        navigate('/', { replace: true })
+        return
+      }
     } catch (error) {
       setErrorMessage(
         getErrorMessage(error, 'Unable to send a verification email. Please try again.')
