@@ -55,22 +55,12 @@ function createResponse() {
   }
 }
 
-test('signup immediately creates a fan session and returns a JWT', async (context) => {
-  let createdUserData
-  const userId = new mongoose.Types.ObjectId()
-  const user = {
-    _id: userId,
-    name: 'Cricket Fan',
-    email: 'fan@example.test',
-    role: 'fan',
-    isEmailVerified: true,
-    createdAt: new Date(),
-  }
-
+test('signup sends an OTP and does not create a verified account before verification', async (context) => {
+  let pendingData
   stub(context, User, 'exists', async () => false)
-  stub(context, User, 'createVerified', async (data) => {
-    createdUserData = data
-    return user
+  stub(context, PendingSignup, 'create', async (data) => {
+    pendingData = data
+    return { _id: new mongoose.Types.ObjectId(), ...data }
   })
 
   const signupResponse = createResponse()
@@ -82,20 +72,14 @@ test('signup immediately creates a fan session and returns a JWT', async (contex
     },
   }, signupResponse)
 
-  assert.equal(signupResponse.statusCode, 201)
-  assert.equal(typeof signupResponse.body.token, 'string')
-  assert.equal(signupResponse.body.user.role, 'fan')
-  assert.equal(String(signupResponse.body.user.id), String(userId))
-  assert.equal(await bcrypt.compare('ValidPass1!', createdUserData.passwordHash), true)
-  assert.equal(
-    jwt.verify(signupResponse.body.token, testJwtSecret).sub,
-    String(userId)
-  )
-  assert.equal(signupResponse.cookieValue.name, 'token')
-  assert.equal(signupResponse.cookieValue.options.httpOnly, true)
+  assert.equal(signupResponse.statusCode, 202)
+  assert.equal(signupResponse.body.verificationRequired, true)
+  assert.equal(signupResponse.body.email, 'fan@example.test')
+  assert.equal(deliveredOtp && /^\d{6}$/.test(deliveredOtp), true)
+  assert.equal(await bcrypt.compare('ValidPass1!', pendingData.passwordHash), true)
 })
 
-test('direct signup compatibility creates only fan accounts and returns a JWT', async (context) => {
+test('direct signup compatibility requires OTP verification', async (context) => {
   const originalNodeEnv = process.env.NODE_ENV
   process.env.NODE_ENV = 'test'
   context.after(() => {
@@ -103,19 +87,9 @@ test('direct signup compatibility creates only fan accounts and returns a JWT', 
     else process.env.NODE_ENV = originalNodeEnv
   })
 
-  const userId = new mongoose.Types.ObjectId()
-  let createdData = null
   stub(context, User, 'exists', async () => false)
-  stub(context, User, 'createVerified', async (data) => {
-    createdData = data
-    return {
-      _id: userId,
-      name: data.name,
-      email: data.email,
-      role: 'fan',
-      isEmailVerified: true,
-      createdAt: new Date(),
-    }
+  stub(context, PendingSignup, 'create', async (data) => {
+    return { _id: new mongoose.Types.ObjectId(), ...data }
   })
 
   const response = createResponse()
@@ -128,12 +102,9 @@ test('direct signup compatibility creates only fan accounts and returns a JWT', 
     },
   }, response)
 
-  assert.equal(response.statusCode, 201)
-  assert.equal(response.body.user.role, 'fan')
-  assert.equal(response.body.user.email, 'direct@example.test')
-  assert.equal(createdData.name, 'Direct Fan')
-  assert.equal(await bcrypt.compare('ValidPass1!', createdData.passwordHash), true)
-  assert.equal(jwt.verify(response.body.token, testJwtSecret).sub, String(userId))
+  assert.equal(response.statusCode, 202)
+  assert.equal(response.body.verificationRequired, true)
+  assert.equal(response.body.email, 'direct@example.test')
 })
 
 test('login issues a JWT cookie and admin-only match actions reject fans', async (context) => {

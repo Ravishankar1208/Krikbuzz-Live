@@ -87,6 +87,12 @@ export default function Signup() {
         navigate('/', { replace: true })
         return
       }
+      if (response?.verificationRequired) {
+        setExpiryMinutes(response.expiresInMinutes ?? 5)
+        setResendCooldown(response.resendCooldownSeconds ?? 60)
+        setOtp('')
+        setStep('verify')
+      }
     } catch (error) {
       setErrorMessage(
         getErrorMessage(error, 'Unable to send a verification email. Please try again.')

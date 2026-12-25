@@ -2,8 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const http = require('node:http')
 
-process.env.CLIENT_URL =
-  'http://localhost:5173,https://krikbuzz-live-three-jade.vercel.app'
+process.env.CLIENT_URL = 'http://localhost:5173'
 
 const app = require('../src/app')
 
@@ -38,22 +37,22 @@ function request(method, headers) {
   })
 }
 
-test('allows the configured Vercel origin with credentialed API responses', async () => {
+test('allows the local origin with credentialed API responses', async () => {
   const response = await request('GET', {
-    Origin: 'https://krikbuzz-live-three-jade.vercel.app',
+    Origin: 'http://localhost:5173',
   })
 
   assert.equal(response.statusCode, 200)
   assert.equal(
     response.headers['access-control-allow-origin'],
-    'https://krikbuzz-live-three-jade.vercel.app'
+    'http://localhost:5173'
   )
   assert.equal(response.headers['access-control-allow-credentials'], 'true')
 })
 
-test('preflights requested API methods and headers for the Vercel origin', async () => {
+test('preflights requested API methods and headers for the local origin', async () => {
   const response = await request('OPTIONS', {
-    Origin: 'https://krikbuzz-live-three-jade.vercel.app',
+    Origin: 'http://localhost:5173',
     'Access-Control-Request-Method': 'POST',
     'Access-Control-Request-Headers': 'content-type,authorization',
   })
@@ -65,7 +64,7 @@ test('preflights requested API methods and headers for the Vercel origin', async
   assert.equal(response.statusCode, 204)
   assert.equal(
     response.headers['access-control-allow-origin'],
-    'https://krikbuzz-live-three-jade.vercel.app'
+    'http://localhost:5173'
   )
   assert.equal(response.headers['access-control-allow-credentials'], 'true')
   assert.ok(allowedMethods.includes('GET'))
@@ -85,4 +84,11 @@ test('continues allowing local development and does not allow unknown origins', 
     'http://localhost:5173'
   )
   assert.equal(unconfiguredResponse.headers['access-control-allow-origin'], undefined)
+})
+
+test('rejects deployed preview origins', async () => {
+  const previewResponse = await request('GET', {
+    Origin: 'https://krikbuzz-live-three-jade.vercel.app',
+  })
+  assert.equal(previewResponse.headers['access-control-allow-origin'], undefined)
 })

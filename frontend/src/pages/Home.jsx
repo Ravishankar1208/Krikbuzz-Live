@@ -154,7 +154,30 @@ export default function Home() {
 
   useEffect(() => {
     const interval = window.setInterval(() => {
-      setReloadKey((key) => key + 1)
+      api.get('/matches', { params: { status: 'live', limit: 50, page: 1 } })
+        .then(({ data }) => {
+          setLiveMatches(Array.isArray(data.matches) ? data.matches : [])
+          setLiveMatchesError('')
+        })
+        .catch(() => {})
+
+      api.get('/matches', { params: { status: 'upcoming', limit: 12, page: 1 } })
+        .then(({ data }) => {
+          setUpcomingMatches(Array.isArray(data.matches) ? data.matches : [])
+          setUpcomingMatchesError('')
+        })
+        .catch(() => {})
+
+      api.get('/matches', { params: { status: 'completed', limit: 4, page: 1 } })
+        .then(({ data }) => {
+          setRecentResults(
+            (Array.isArray(data.matches) ? data.matches : [])
+              .slice(0, 4)
+              .map((match) => ({ ...match, id: match.matchId }))
+          )
+          setRecentResultsError('')
+        })
+        .catch(() => {})
     }, 3000)
     return () => window.clearInterval(interval)
   }, [])

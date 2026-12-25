@@ -179,26 +179,12 @@ async function sendSignupOtp(req, res) {
   }
 
   const passwordHash = await bcrypt.hash(password, 12)
-  let user
-  try {
-    user = await User.createVerified({
-      name: normalizedName,
-      email: normalizedEmail,
-      passwordHash
-    })
-  } catch (error) {
-    if (error.code === 11000) {
-      return res.status(409).json({ message: 'An account with this email already exists.' })
-    }
-    throw error
-  }
-  setAuthCookie(res, user._id)
-  const token = generateToken(user._id)
-  return res.status(201).json({
-    message: 'Account created.',
-    token,
-    user: publicUser(user)
-  })
+  return saveAndSendOtp({
+    name: normalizedName,
+    email: normalizedEmail,
+    passwordHash,
+    existingSignup: null
+  }, res)
 }
 
 async function verifySignupOtp(req, res) {

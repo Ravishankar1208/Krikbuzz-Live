@@ -14,13 +14,26 @@ const errorMiddleware = require('./middleware/errorMiddleware')
 const app = express()
 const clientOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
   .split(',')
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
   .filter(Boolean)
+
+function isAllowedOrigin(origin) {
+  if (!origin) return true
+
+  const normalizedOrigin = origin.trim().replace(/\/+$/, '')
+  return clientOrigins.includes(normalizedOrigin)
+}
 
 app.use(helmet())
 app.use(cors({
   origin: (origin, callback) => {
-    callback(null, clientOrigins.includes(origin))
+    if (!isAllowedOrigin(origin)) {
+      console.warn('[CORS] Origin denied', {
+        origin: typeof origin === 'string' ? origin : null,
+      })
+      return callback(null, false)
+    }
+    callback(null, origin)
   },
   credentials: true
 }))
