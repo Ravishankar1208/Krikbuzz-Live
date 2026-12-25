@@ -61,10 +61,15 @@ function MatchCard({ match }) {
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
         <div className="text-sm text-slate-600">
           {match.status === 'live' ? (
-            <p className="font-bold text-slate-900">
-              {match.currentScore ?? 0}/{match.wickets ?? 0}
-              <span className="ml-2 font-medium text-slate-500">({match.overs ?? 0} ov)</span>
-            </p>
+            <>
+              <p className="font-bold text-slate-900">
+                {match.currentScore ?? 0}/{match.wickets ?? 0}
+                <span className="ml-2 font-medium text-slate-500">({match.overs ?? 0} ov)</span>
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Innings {match.currentInnings ?? 1} · RR {Number(match.currentRunRate ?? 0).toFixed(2)}
+              </p>
+            </>
           ) : (
             <p>{match.status === 'upcoming' ? formatMatchDateTime(dateValue) : formatMatchDate(dateValue)}</p>
           )}
@@ -84,7 +89,17 @@ function MatchCard({ match }) {
 }
 
 function LiveMatchSubscriptions({ liveMatches, onBall, onMatchUpdate }) {
-  return liveMatches.map((match) => (
+  const uniqueLiveMatches = useMemo(() => {
+    const byId = new Map()
+    liveMatches.forEach((match) => {
+      if (match.status === 'live' && match.matchId && !byId.has(match.matchId)) {
+        byId.set(match.matchId, match)
+      }
+    })
+    return [...byId.values()]
+  }, [liveMatches])
+
+  return uniqueLiveMatches.map((match) => (
     <LiveMatchSubscription
       key={match.matchId}
       match={match}
@@ -196,20 +211,25 @@ export default function Matches() {
   }, [filters])
 
   useEffect(() => {
-    if (!status) return undefined
+    let active = true
     const interval = window.setInterval(() => {
       api.get('/matches', { params: filters })
         .then(({ data }) => {
+          if (!active) return
           setMatches(Array.isArray(data.matches) ? data.matches : [])
           setHasMore(Boolean(data.pagination?.hasMore))
           setError('')
         })
         .catch((requestError) => {
+          if (!active) return
           setError(requestError.response?.data?.message || 'Matches could not be refreshed.')
         })
-    }, status === 'live' ? 5000 : 10000)
-    return () => window.clearInterval(interval)
-  }, [filters, status])
+    }, 3000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [filters])
 
   const updateLiveMatch = useCallback((message) => {
     const score = message?.score
@@ -266,13 +286,11 @@ export default function Matches() {
 
   return (
     <div className="min-h-full bg-slate-50">
-      {status === 'live' && (
-        <LiveMatchSubscriptions
-          liveMatches={matches}
-          onBall={updateLiveBall}
-          onMatchUpdate={updateLiveMatch}
-        />
-      )}
+      <LiveMatchSubscriptions
+        liveMatches={matches}
+        onBall={updateLiveBall}
+        onMatchUpdate={updateLiveMatch}
+      />
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
         <header>
           <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">Match centre</p>

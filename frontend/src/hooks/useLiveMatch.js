@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import useSocket from './useSocket.js'
+import api from '../services/api.js'
 
 export default function useLiveMatch(initialMatch, initialBall = null, onDelivery) {
   const [match, setMatch] = useState(initialMatch)
@@ -52,6 +53,34 @@ export default function useLiveMatch(initialMatch, initialBall = null, onDeliver
     onDelivery?.(ball, scoreSnapshot)
   }, [match?.matchId, onDelivery])
 
+  const handleMatchUpdate = useCallback((message) => {
+    const scoreSnapshot = message?.score
+    if (!scoreSnapshot?.matchId || scoreSnapshot.matchId !== initialMatch?.matchId) return
+    setMatch((currentMatch) => (
+      currentMatch && Number.isSafeInteger(currentMatch.lastBallSeq) &&
+      currentMatch.lastBallSeq > (scoreSnapshot.lastBallSeq || 0)
+        ? currentMatch
+        : { ...currentMatch, ...scoreSnapshot }
+    ))
+  }, [initialMatch?.matchId])
+
+  useEffect(() => {
+    if (!initialMatch?.matchId || match?.status !== 'live') return undefined
+    const interval = window.setInterval(() => {
+      api.get(`/matches/${encodeURIComponent(initialMatch.matchId)}`)
+        .then(({ data }) => {
+          if (!data?.match) return
+          setMatch((currentMatch) => (
+            currentMatch && (currentMatch.lastBallSeq || 0) > (data.match.lastBallSeq || 0)
+              ? currentMatch
+              : { ...currentMatch, ...data.match }
+          ))
+        })
+        .catch(() => {})
+    }, 3000)
+    return () => window.clearInterval(interval)
+  }, [initialMatch?.matchId, match?.status])
+
   const initialSeq = Math.min(
     initialMatch?.lastBallSeq || 0,
     initialBall?.seq || initialMatch?.lastBallSeq || 0
@@ -60,6 +89,7 @@ export default function useLiveMatch(initialMatch, initialBall = null, onDeliver
     matchId: initialMatch?.matchId,
     since: Math.max(0, initialSeq - 1),
     onBall: handleBall,
+    onMatchUpdate: handleMatchUpdate,
     enabled: socketEnabled,
   })
 

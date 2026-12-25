@@ -141,7 +141,7 @@ export default function Home() {
   useEffect(() => {
     const interval = window.setInterval(() => {
       setReloadKey((key) => key + 1)
-    }, 10000)
+    }, 3000)
     return () => window.clearInterval(interval)
   }, [])
 

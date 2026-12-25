@@ -212,12 +212,14 @@ export default function Predictions() {
     submissionInFlightRef.current = true
     setIsSubmitting(true)
     try {
-      const { data } = await api.post('/predictions', {
-        matchId: id,
-        innings: selectedInnings,
-        overNumber: selectedOver,
-        predictedBucket: selectedBucket,
-      })
+      const { data } = await api.post(
+        `/matches/${encodeURIComponent(id)}/predictions`,
+        {
+          innings: selectedInnings,
+          overNumber: selectedOver,
+          predictedBucket: selectedBucket,
+        }
+      )
       const prediction = data?.prediction
       if (
         data?.success !== true ||

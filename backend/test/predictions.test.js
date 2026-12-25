@@ -131,6 +131,7 @@ test('submits a valid prediction with the server-derived cycle number', async (c
   assert.equal(created.points, 0)
   assert.equal(existenceChecks, 2)
   assert.equal(existenceFilters[0].seq.$gte, 50)
+  assert.equal(existenceFilters[0].cycleNumber, 3)
 })
 
 test('rejects invalid buckets and duplicate predictions', async (context) => {

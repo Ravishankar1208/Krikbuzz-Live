@@ -93,30 +93,57 @@ async function listMatches(_req, res, next) {
     const limit = Math.min(50, Math.max(1, Number.parseInt(_req.query.limit, 10) || 20))
     const page = Math.max(1, Number.parseInt(_req.query.page, 10) || 1)
     const filter = getModeFilter()
+    const isRealMode = String(process.env.MATCH_DATA_MODE || 'demo').toLowerCase() === 'real'
     const status = typeof _req.query.status === 'string'
       ? _req.query.status.trim().toLowerCase()
       : ''
     if (['live', 'upcoming', 'completed', 'postponed', 'cancelled'].includes(status)) {
       filter.status = status
     }
-    if (status === 'live' && String(process.env.MATCH_DATA_MODE || 'demo').toLowerCase() === 'real') {
+    if (status === 'live' && isRealMode) {
       filter.provider = 'sportmonks'
       delete filter.$or
     }
     if (status === 'upcoming') {
       filter.provider = 'sportmonks'
+      delete filter.$or
     }
     if (status === 'completed') {
       filter.provider = 'sportmonks'
+      delete filter.$or
       const recentDays = Math.min(
         365,
         Math.max(30, Number.parseInt(process.env.SPORTMONKS_RECENT_DAYS, 10) || 90)
       )
       const cutoff = new Date(Date.now() - recentDays * 24 * 60 * 60 * 1000)
-      filter.startingAt = {
-        ...(filter.startingAt || {}),
-        $gte: cutoff,
-      }
+      filter.$and = [
+        ...(filter.$and || []),
+        { status: 'completed' },
+        {
+          $or: [
+            { completedAt: { $gte: cutoff } },
+            { completedAt: null, startingAt: { $gte: cutoff } },
+          ],
+        },
+      ]
+    } else if (!status && isRealMode) {
+      filter.provider = 'sportmonks'
+      delete filter.$or
+      const recentDays = Math.min(
+        365,
+        Math.max(30, Number.parseInt(process.env.SPORTMONKS_RECENT_DAYS, 10) || 90)
+      )
+      const cutoff = new Date(Date.now() - recentDays * 24 * 60 * 60 * 1000)
+      filter.$and = [
+        ...(filter.$and || []),
+        {
+          $or: [
+            { status: { $ne: 'completed' } },
+            { completedAt: { $gte: cutoff } },
+            { completedAt: null, startingAt: { $gte: cutoff } },
+          ],
+        },
+      ]
     }
 
     const team = typeof _req.query.team === 'string' ? _req.query.team.trim() : ''
@@ -224,7 +251,7 @@ async function listMatches(_req, res, next) {
     let sort = { startingAt: 1, _id: 1 }
     if (status === 'live') sort = { startingAt: -1, _id: -1 }
     if (status === 'upcoming') sort = { startingAt: 1, _id: 1 }
-    if (status === 'completed') sort = { startingAt: -1, completedAt: -1, _id: -1 }
+    if (status === 'completed') sort = { completedAt: -1, startingAt: -1, _id: -1 }
 
     let query = Match.find(filter)
       .select('matchId provider providerFixtureId providerName tournament seriesName format startingAt venue teams status currentInnings currentScore legalBalls wickets overs currentRunRate currentTarget oversPerInnings battingTeamIndex bowlingTeamIndex currentBatsman nonStriker currentBowler lastBallSeq inningsScores winner result completedAt createdAt updatedAt -_id')
@@ -232,6 +259,37 @@ async function listMatches(_req, res, next) {
     if (typeof query.skip === 'function') query = query.skip((page - 1) * limit)
     if (typeof query.limit === 'function') query = query.limit(limit)
     let matches = await query.lean()
+
+    if (!status && isRealMode) {
+      const hasRealLiveMatch = matches.some((match) =>
+        match.status === 'live' && match.provider === 'sportmonks'
+      )
+      if (!hasRealLiveMatch) {
+        let demoQuery = Match.find({ matchId: 'demo', status: 'live' })
+          .select('matchId provider providerFixtureId providerName tournament seriesName format startingAt venue teams status currentInnings currentScore legalBalls wickets overs currentRunRate currentTarget oversPerInnings battingTeamIndex bowlingTeamIndex currentBatsman nonStriker currentBowler lastBallSeq inningsScores winner result completedAt createdAt updatedAt -_id')
+        if (typeof demoQuery.limit === 'function') demoQuery = demoQuery.limit(1)
+        const demoMatches = await demoQuery.lean()
+        matches = [...demoMatches, ...matches]
+      }
+
+      const byId = new Map()
+      matches.forEach((match) => {
+        if (match.matchId && !byId.has(match.matchId)) byId.set(match.matchId, match)
+      })
+      matches = [...byId.values()].sort((left, right) => {
+        if (left.status === 'live' && right.status !== 'live') return -1
+        if (right.status === 'live' && left.status !== 'live') return 1
+        if (left.status === 'completed' && right.status === 'completed') {
+          const leftDate = left.completedAt || left.startingAt
+          const rightDate = right.completedAt || right.startingAt
+          return new Date(rightDate || 0).getTime() - new Date(leftDate || 0).getTime()
+        }
+        if (left.status === 'upcoming' && right.status === 'upcoming') {
+          return new Date(left.startingAt || 0).getTime() - new Date(right.startingAt || 0).getTime()
+        }
+        return 0
+      }).slice(0, limit)
+    }
 
     if (
       status === 'live' &&

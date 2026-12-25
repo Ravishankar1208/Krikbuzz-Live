@@ -160,6 +160,10 @@ async function validateMatchConnection(requestUrl, headers = {}) {
   }
 }
 
+const REPLAY_BATCH_SIZE = 100
+const REPLAY_BATCH_DELAY_MS = 5
+const REPLAY_BUFFER_LIMIT_BYTES = 1024 * 1024
+
 function removeClient(clientState) {
   if (!clientState.active) return
 
@@ -319,23 +323,34 @@ async function replayBalls(clientState, since) {
     commentaryBySeq.set(seq, event)
   }
 
-  for (const event of events) {
-    if (!clientState.active) return
-    sendEvent(clientState, event)
+  async function sendReplayBatch(replayEvents, sender) {
+    for (let index = 0; index < replayEvents.length; index += REPLAY_BATCH_SIZE) {
+      if (!clientState.active) return
+      while (
+        clientState.socket.readyState === WebSocket.OPEN &&
+        clientState.socket.bufferedAmount > REPLAY_BUFFER_LIMIT_BYTES
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, REPLAY_BATCH_DELAY_MS))
+      }
+      const batch = replayEvents.slice(index, index + REPLAY_BATCH_SIZE)
+      for (const event of batch) {
+        if (!clientState.active) return
+        sender(clientState, event)
+      }
+      if (index + REPLAY_BATCH_SIZE < replayEvents.length) {
+        await new Promise((resolve) => setTimeout(resolve, REPLAY_BATCH_DELAY_MS))
+      }
+    }
   }
+
+  await sendReplayBatch(events, sendEvent)
   const commentaryEvents = Array.from(commentaryBySeq.values())
     .sort((left, right) => left.seq - right.seq)
-  for (const event of commentaryEvents) {
-    if (!clientState.active) return
-    sendCommentaryEvent(clientState, event)
-  }
+  await sendReplayBatch(commentaryEvents, sendCommentaryEvent)
 
   const chatEvents = Array.from(clientState.pendingChat.values())
     .sort((left, right) => left.createdAt - right.createdAt)
-  for (const event of chatEvents) {
-    if (!clientState.active) return
-    sendJson(clientState, event.json)
-  }
+  await sendReplayBatch(chatEvents, (state, event) => sendJson(state, event.json))
 
   clientState.pending.clear()
   clientState.pendingCommentary.clear()

@@ -21,7 +21,7 @@ async function createPrediction(req, res, next) {
   try {
     const prediction = await submitPrediction({
       userId: req.user._id,
-      matchId: req.body.matchId || req.params.id,
+      matchId: req.params.id,
       innings: req.body.innings,
       overNumber: req.body.overNumber ?? req.body.over,
       predictedBucket: req.body.predictedBucket ?? req.body.bucket,

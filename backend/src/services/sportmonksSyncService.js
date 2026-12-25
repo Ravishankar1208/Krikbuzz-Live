@@ -691,12 +691,16 @@ async function syncSportmonksMatches({ limit = 2000 } = {}) {
   const completedCandidates = combinedFixtures
     .filter((fixture) => {
       if (normalizeStatus(fixture) !== 'completed') return false
+      const completedAt = parseProviderTimestamp(fixture)
       const startingAt = parseStartingTimestamp(fixture)
-      return Boolean(startingAt && startingAt.getTime() >= recentCutoff)
+      const recentTimestamp = completedAt || startingAt
+      return Boolean(recentTimestamp && recentTimestamp.getTime() >= recentCutoff)
     })
     .sort((left, right) => {
-      const leftDate = parseStartingTimestamp(left)?.getTime() || 0
-      const rightDate = parseStartingTimestamp(right)?.getTime() || 0
+      const leftDate = parseProviderTimestamp(left)?.getTime() ||
+        parseStartingTimestamp(left)?.getTime() || 0
+      const rightDate = parseProviderTimestamp(right)?.getTime() ||
+        parseStartingTimestamp(right)?.getTime() || 0
       return rightDate - leftDate
     })
     .slice(0, 20)

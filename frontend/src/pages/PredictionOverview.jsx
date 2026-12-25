@@ -39,13 +39,25 @@ export default function PredictionOverview() {
         const { data } = await api.get('/matches', {
           params: { status: 'live', limit: 50, page: 1 },
         })
-        const liveMatches = (Array.isArray(data.matches) ? data.matches : [])
+        let liveMatches = (Array.isArray(data.matches) ? data.matches : [])
           .filter((match) => match.status === 'live' && match.matchId)
-          .sort((left, right) => {
-            if (left.provider === 'sportmonks' && right.provider !== 'sportmonks') return -1
-            if (right.provider === 'sportmonks' && left.provider !== 'sportmonks') return 1
-            return String(left.matchId).localeCompare(String(right.matchId))
-          })
+        if (!liveMatches.some((match) => match.provider === 'sportmonks')) {
+          try {
+            const demoResponse = await api.get('/matches/demo')
+            const demoMatch = demoResponse.data?.match
+            if (demoMatch?.status === 'live') {
+              liveMatches = [
+                ...liveMatches.filter((match) => match.matchId !== 'demo'),
+                demoMatch,
+              ]
+            }
+          } catch (_error) {}
+        }
+        liveMatches = liveMatches.sort((left, right) => {
+          if (left.provider === 'sportmonks' && right.provider !== 'sportmonks') return -1
+          if (right.provider === 'sportmonks' && left.provider !== 'sportmonks') return 1
+          return String(left.matchId).localeCompare(String(right.matchId))
+        })
         const liveEntries = await Promise.all(liveMatches.map(loadMatchEntry))
         if (active) setEntries(liveEntries)
       } catch (requestError) {
@@ -63,7 +75,7 @@ export default function PredictionOverview() {
     loadMatches()
     const interval = window.setInterval(() => {
       if (active) void loadMatches()
-    }, 10000)
+    }, 3000)
     return () => {
       active = false
       window.clearInterval(interval)

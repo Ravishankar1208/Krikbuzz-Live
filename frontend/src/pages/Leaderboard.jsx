@@ -77,7 +77,13 @@ export default function Leaderboard() {
         if (!Array.isArray(data?.matches)) {
           throw new Error('The match service returned an unexpected response.')
         }
-        if (active) setMatches(data.matches)
+        if (active) {
+          setMatches([...data.matches].sort((left, right) => {
+            if (left.status === 'live' && right.status !== 'live') return -1
+            if (right.status === 'live' && left.status !== 'live') return 1
+            return 0
+          }))
+        }
       } catch (error) {
         if (active) setMatchesError(getMatchesError(error))
       } finally {

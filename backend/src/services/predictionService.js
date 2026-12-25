@@ -69,8 +69,10 @@ async function submitPrediction({ userId, matchId, innings, overNumber, predicte
   }
 
   const cycleStartSeq = match.cycleStartSeq || 1
+  const cycleNumber = match.cycleNumber || 1
   const overHasStarted = () => Ball.exists({
     matchId: normalizedMatchId,
+    cycleNumber,
     innings,
     overNumber,
     seq: { $gte: cycleStartSeq },
@@ -83,7 +85,7 @@ async function submitPrediction({ userId, matchId, innings, overNumber, predicte
   const predictionData = {
     userId,
     matchId: normalizedMatchId,
-    cycleNumber: match.cycleNumber || 1,
+    cycleNumber,
     innings,
     overNumber,
     predictedBucket,

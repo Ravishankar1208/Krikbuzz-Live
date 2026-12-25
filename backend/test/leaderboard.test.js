@@ -266,7 +266,7 @@ test('match listing uses provider-aware sorting and status separation', async (c
   await request(server, '/api/matches?status=live')
 
   assert.deepEqual(sorts.upcoming, { startingAt: 1, _id: 1 })
-  assert.deepEqual(sorts.completed, { startingAt: -1, completedAt: -1, _id: -1 })
+  assert.deepEqual(sorts.completed, { completedAt: -1, startingAt: -1, _id: -1 })
   assert.deepEqual(sorts.live, { startingAt: -1, _id: -1 })
 })
 
@@ -280,7 +280,7 @@ test('live Sportmonks fixture appears in Matches live listing with the same matc
 
   let receivedFilter
   stub(context, Match, 'find', (filter) => {
-    receivedFilter = filter
+    if (!filter.matchId) receivedFilter = filter
     return {
       select() { return this },
       sort() { return this },
@@ -376,6 +376,81 @@ test('demo live fixture is only used as fallback when no real live fixture exist
   assert.equal(response.body.matches[0].matchId, 'demo')
 })
 
+test('default real listing adds demo live fallback and de-duplicates it', async (context) => {
+  const { server } = serverFor(context)
+  const originalMode = process.env.MATCH_DATA_MODE
+  process.env.MATCH_DATA_MODE = 'real'
+  context.after(() => {
+    process.env.MATCH_DATA_MODE = originalMode
+  })
+
+  stub(context, Match, 'find', (filter) => ({
+    select() { return this },
+    sort() { return this },
+    skip() { return this },
+    limit() { return this },
+    async lean() {
+      if (filter.matchId === 'demo') {
+        return [{
+          matchId: 'demo',
+          status: 'live',
+          provider: null,
+          teams: [{ name: 'Harbour Hawks' }, { name: 'Metro Strikers' }],
+          currentScore: 146,
+          wickets: 3,
+          overs: 15,
+        }]
+      }
+      return [{
+        matchId: 'sportmonks-completed',
+        status: 'completed',
+        provider: 'sportmonks',
+        teams: [{ name: 'India' }, { name: 'West Indies' }],
+      }]
+    },
+  }))
+
+  const response = await request(server, '/api/matches')
+  assert.equal(response.status, 200)
+  assert.equal(response.body.matches[0].matchId, 'demo')
+  assert.equal(response.body.matches[0].status, 'live')
+  assert.equal(new Set(response.body.matches.map((match) => match.matchId)).size, response.body.matches.length)
+})
+
+test('default real listing excludes demo records and old completed fixtures', async (context) => {
+  const { server } = serverFor(context)
+  const originalMode = process.env.MATCH_DATA_MODE
+  const originalRecentDays = process.env.SPORTMONKS_RECENT_DAYS
+  process.env.MATCH_DATA_MODE = 'real'
+  process.env.SPORTMONKS_RECENT_DAYS = '90'
+  context.after(() => {
+    process.env.MATCH_DATA_MODE = originalMode
+    if (originalRecentDays === undefined) delete process.env.SPORTMONKS_RECENT_DAYS
+    else process.env.SPORTMONKS_RECENT_DAYS = originalRecentDays
+  })
+
+  let receivedFilter
+  stub(context, Match, 'find', (filter) => {
+    if (!filter.matchId) receivedFilter = filter
+    return {
+      select() { return this },
+      sort() { return this },
+      skip() { return this },
+      limit() { return this },
+      async lean() { return [] },
+    }
+  })
+
+  const response = await request(server, '/api/matches')
+  assert.equal(response.status, 200)
+  assert.equal(receivedFilter.provider, 'sportmonks')
+  assert.equal(receivedFilter.status, undefined)
+  assert.equal(Array.isArray(receivedFilter.$and), true)
+  const recentBranch = receivedFilter.$and.find((entry) => entry.$or)
+  assert.ok(recentBranch.$or.some((branch) => branch.completedAt?.$gte instanceof Date))
+  assert.ok(recentBranch.$or.some((branch) => branch.completedAt === null))
+})
+
 test('upcoming and recent listings use real Sportmonks fixtures only', async (context) => {
   const { server } = serverFor(context)
   const originalMode = process.env.MATCH_DATA_MODE
@@ -406,8 +481,11 @@ test('upcoming and recent listings use real Sportmonks fixtures only', async (co
   assert.equal(filters.upcoming.filter.provider, 'sportmonks')
   assert.equal(filters.upcoming.options.startingAt, 1)
   assert.equal(filters.completed.filter.provider, 'sportmonks')
+  assert.equal(filters.completed.options.completedAt, -1)
   assert.equal(filters.completed.options.startingAt, -1)
-  assert.ok(filters.completed.filter.startingAt.$gte instanceof Date)
+  const completedDateBranch = filters.completed.filter.$and.find((entry) => entry.$or)
+  assert.ok(completedDateBranch.$or.some((branch) => branch.completedAt?.$gte instanceof Date))
+  assert.ok(completedDateBranch.$or.some((branch) => branch.completedAt === null))
 })
 
 test('match leaderboard returns not found for unknown match IDs', async (context) => {
