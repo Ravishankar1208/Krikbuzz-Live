@@ -2,7 +2,8 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const http = require('node:http')
 
-process.env.CLIENT_URL = 'http://localhost:5173'
+process.env.CLIENT_URL =
+  'http://localhost:5173,https://krikbuzz-live-gilt-seven.vercel.app'
 
 const app = require('../src/app')
 
@@ -86,9 +87,22 @@ test('continues allowing local development and does not allow unknown origins', 
   assert.equal(unconfiguredResponse.headers['access-control-allow-origin'], undefined)
 })
 
-test('rejects deployed preview origins', async () => {
-  const previewResponse = await request('GET', {
+test('allows the exact Vercel production origin and rejects unrelated origins', async () => {
+  const productionResponse = await request('GET', {
+    Origin: 'https://krikbuzz-live-gilt-seven.vercel.app',
+  })
+  const unrelatedResponse = await request('GET', {
     Origin: 'https://krikbuzz-live-three-jade.vercel.app',
   })
-  assert.equal(previewResponse.headers['access-control-allow-origin'], undefined)
+
+  assert.equal(
+    productionResponse.headers['access-control-allow-origin'],
+    'https://krikbuzz-live-gilt-seven.vercel.app'
+  )
+  assert.equal(
+    productionResponse.headers['access-control-allow-credentials'],
+    'true'
+  )
+  assert.equal(unrelatedResponse.headers['access-control-allow-origin'], undefined)
 })
+

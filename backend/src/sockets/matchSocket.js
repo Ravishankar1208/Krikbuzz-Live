@@ -84,6 +84,17 @@ async function validateMatchConnection(requestUrl, headers = {}) {
     throw createConnectionError(404, 'WebSocket endpoint not found.')
   }
 
+  if (headers.origin) {
+    const normalizedOrigin = headers.origin.trim().replace(/\/+$/, '')
+    const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+      .split(',')
+      .map((origin) => origin.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+    if (!allowedOrigins.includes(normalizedOrigin)) {
+      throw createConnectionError(403, 'Origin is not allowed.')
+    }
+  }
+
   const sinceValues = url.searchParams.getAll('since')
   if (sinceValues.length > 1) {
     throw createConnectionError(400, 'since must be a non-negative integer.')

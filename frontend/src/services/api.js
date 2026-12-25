@@ -1,7 +1,18 @@
 import axios from 'axios'
 
+function getApiBaseUrl() {
+  const configuredUrl = import.meta.env.VITE_API_URL?.trim()
+  if (!configuredUrl) return '/api'
+
+  const normalizedUrl = configuredUrl.replace(/\/+$/, '')
+  if (normalizedUrl === '/api' || normalizedUrl.endsWith('/api')) {
+    return normalizedUrl
+  }
+  return `${normalizedUrl}/api`
+}
+
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: getApiBaseUrl(),
   withCredentials: true,
   timeout: 15000,
 })
