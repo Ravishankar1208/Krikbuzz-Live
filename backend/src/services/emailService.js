@@ -95,6 +95,7 @@ async function sendSignupOtpEmail({ email, name, otp, expiryMinutes }) {
       html: `<p>Hello ${escapeHtml(name)},</p><p>Your Krikbuzz Live verification code is <strong>${otp}</strong>.</p><p>This code expires in ${expiryMinutes} minutes. Do not share it with anyone.</p><p>If you did not request this code, you can ignore this email.</p>`
     })
   } catch (_error) {
+    console.error(`[SMTP] OTP email delivery failed: ${JSON.stringify(getSmtpDiagnostics(_error))}`)
     const error = new Error('Unable to deliver the verification email. Please try again later.')
     error.statusCode = 503
     throw error

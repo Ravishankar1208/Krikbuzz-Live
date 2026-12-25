@@ -66,6 +66,12 @@ The backend still requires `MONGO_URI`, `JWT_SECRET`, `COOKIE_SECRET`, and
 `CLIENT_URL` as configured by its startup validation. The frontend optionally
 uses `VITE_API_URL` for the HTTP API base URL; its default is
 `http://localhost:5000/api`, and the WebSocket URL is derived from that origin.
+Signup OTP delivery additionally requires `GMAIL_USER` and
+`GMAIL_APP_PASSWORD` in the backend environment. Configure these in the hosting
+provider (not only in a local `.env` file). Check backend logs for sanitized
+`[SMTP]` diagnostics if delivery fails. An account is created only after the
+email OTP is verified, so a failed OTP delivery also prevents signup from
+completing.
 
 ## Sportmonks real match data
 
