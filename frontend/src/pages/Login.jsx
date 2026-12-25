@@ -11,6 +11,11 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+  const [successMessage, setSuccessMessage] = useState(
+    typeof location.state?.successMessage === 'string'
+      ? location.state.successMessage
+      : ''
+  )
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -62,6 +67,12 @@ export default function Login() {
             Sign in to stay connected with every matchday moment.
           </p>
         </div>
+
+        {successMessage && (
+          <p className="mt-6 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700" role="status">
+            {successMessage}
+          </p>
+        )}
 
         <form className="mt-8 space-y-5" onSubmit={handleSubmit} noValidate>
           <div>

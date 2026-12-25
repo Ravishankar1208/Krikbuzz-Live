@@ -34,6 +34,10 @@ function isStrongPassword(password) {
   )
 }
 
+function isDemoOtpBypassEnabled() {
+  return String(process.env.DEMO_AUTH_BYPASS_OTP || 'false').trim().toLowerCase() === 'true'
+}
+
 function publicUser(user) {
   const role = user.role === 'admin' ? 'admin' : 'fan'
   return {
@@ -179,6 +183,34 @@ async function sendSignupOtp(req, res) {
   }
 
   const passwordHash = await bcrypt.hash(password, 12)
+
+  if (isDemoOtpBypassEnabled()) {
+    let user
+    try {
+      user = await User.createVerified({
+        name: normalizedName,
+        email: normalizedEmail,
+        passwordHash
+      })
+    } catch (error) {
+      if (error.code === 11000) {
+        return res.status(409).json({ message: 'An account with this email already exists.' })
+      }
+      throw error
+    }
+
+    await PendingSignup.deleteOne({ email: normalizedEmail })
+    setAuthCookie(res, user._id)
+    const token = generateToken(user._id)
+    return res.status(201).json({
+      message: 'Account created successfully. You can now log in.',
+      token,
+      user: publicUser(user),
+      verificationRequired: false,
+      demoOtpBypass: true
+    })
+  }
+
   return saveAndSendOtp({
     name: normalizedName,
     email: normalizedEmail,

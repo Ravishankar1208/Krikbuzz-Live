@@ -23,10 +23,11 @@ function validateStartupConfig() {
     'MONGO_URI',
     'JWT_SECRET',
     'COOKIE_SECRET',
-    'CLIENT_URL',
-    'RESEND_API_KEY',
-    'RESEND_FROM_EMAIL'
+    'CLIENT_URL'
   ]
+  if (String(process.env.DEMO_AUTH_BYPASS_OTP || 'false').trim().toLowerCase() !== 'true') {
+    requiredVariables.push('RESEND_API_KEY', 'RESEND_FROM_EMAIL')
+  }
   const missingVariables = requiredVariables.filter((name) => !process.env[name])
 
   if (missingVariables.length) {
@@ -114,7 +115,12 @@ async function startServer() {
       console.error('MATCH_DATA_MODE must be either "demo" or "real"')
     }
 
-    if (process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL) {
+    const otpBypassEnabled =
+      String(process.env.DEMO_AUTH_BYPASS_OTP || 'false').trim().toLowerCase() === 'true'
+
+    if (otpBypassEnabled) {
+      console.log('Demo auth OTP bypass enabled')
+    } else if (process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL) {
       try {
         await verifyEmailConfiguration()
         console.log('Resend email configuration present')

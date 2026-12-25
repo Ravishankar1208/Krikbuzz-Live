@@ -74,6 +74,14 @@ diagnostics if delivery fails. An account is created only after the
 email OTP is verified, so a failed OTP delivery also prevents signup from
 completing.
 
+## Demo signup OTP bypass
+
+Set `DEMO_AUTH_BYPASS_OTP=true` in the backend environment to create accounts
+directly after password validation, without sending OTP email. Set it to `false`
+to restore the existing OTP signup, verification, resend, expiry and attempt
+limit flow. This flag is enforced by the backend and must not be supplied by the
+frontend.
+
 ## Sportmonks real match data
 
 Set `MATCH_DATA_MODE=real` and configure `SPORTMONKS_API_TOKEN` in

@@ -84,7 +84,12 @@ export default function Signup() {
         password
       })
       if (response?.token && response?.user) {
-        navigate('/', { replace: true })
+        navigate('/login', {
+          replace: true,
+          state: {
+            successMessage: 'Account created successfully. You can now log in.'
+          }
+        })
         return
       }
       if (response?.verificationRequired) {

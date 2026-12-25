@@ -56,6 +56,13 @@ function createResponse() {
 }
 
 test('signup sends an OTP and does not create a verified account before verification', async (context) => {
+  const originalBypass = process.env.DEMO_AUTH_BYPASS_OTP
+  process.env.DEMO_AUTH_BYPASS_OTP = 'false'
+  context.after(() => {
+    if (originalBypass === undefined) delete process.env.DEMO_AUTH_BYPASS_OTP
+    else process.env.DEMO_AUTH_BYPASS_OTP = originalBypass
+  })
+  deliveredOtp = null
   let pendingData
   stub(context, User, 'exists', async () => false)
   stub(context, PendingSignup, 'create', async (data) => {
@@ -82,9 +89,13 @@ test('signup sends an OTP and does not create a verified account before verifica
 test('direct signup compatibility requires OTP verification', async (context) => {
   const originalNodeEnv = process.env.NODE_ENV
   process.env.NODE_ENV = 'test'
+  const originalBypass = process.env.DEMO_AUTH_BYPASS_OTP
+  process.env.DEMO_AUTH_BYPASS_OTP = 'false'
   context.after(() => {
     if (originalNodeEnv === undefined) delete process.env.NODE_ENV
     else process.env.NODE_ENV = originalNodeEnv
+    if (originalBypass === undefined) delete process.env.DEMO_AUTH_BYPASS_OTP
+    else process.env.DEMO_AUTH_BYPASS_OTP = originalBypass
   })
 
   stub(context, User, 'exists', async () => false)
@@ -105,6 +116,79 @@ test('direct signup compatibility requires OTP verification', async (context) =>
   assert.equal(response.statusCode, 202)
   assert.equal(response.body.verificationRequired, true)
   assert.equal(response.body.email, 'direct@example.test')
+})
+
+test('demo OTP bypass creates an account directly without sending email', async (context) => {
+  const originalBypass = process.env.DEMO_AUTH_BYPASS_OTP
+  process.env.DEMO_AUTH_BYPASS_OTP = 'true'
+  context.after(() => {
+    if (originalBypass === undefined) delete process.env.DEMO_AUTH_BYPASS_OTP
+    else process.env.DEMO_AUTH_BYPASS_OTP = originalBypass
+  })
+
+  const userId = new mongoose.Types.ObjectId()
+  deliveredOtp = null
+  let createdData
+  stub(context, User, 'exists', async () => false)
+  stub(context, User, 'createVerified', async (data) => {
+    createdData = data
+    return {
+      _id: userId,
+      name: data.name,
+      email: data.email,
+      role: 'fan',
+      isEmailVerified: true,
+      createdAt: new Date()
+    }
+  })
+  stub(context, PendingSignup, 'deleteOne', async () => ({ acknowledged: true, deletedCount: 0 }))
+
+  const response = createResponse()
+  await authController.sendSignupOtp({
+    body: {
+      name: 'Demo Fan',
+      email: ' DEMO@example.test ',
+      password: 'ValidPass1!'
+    }
+  }, response)
+
+  assert.equal(response.statusCode, 201)
+  assert.equal(response.body.verificationRequired, false)
+  assert.equal(response.body.demoOtpBypass, true)
+  assert.equal(response.body.message, 'Account created successfully. You can now log in.')
+  assert.equal(response.body.user.email, 'demo@example.test')
+  assert.equal(deliveredOtp, null)
+  assert.equal(await bcrypt.compare('ValidPass1!', createdData.passwordHash), true)
+  assert.equal(response.cookieValue.options.httpOnly, true)
+})
+
+test('demo OTP bypass rejects duplicates, invalid email, and weak passwords', async (context) => {
+  const originalBypass = process.env.DEMO_AUTH_BYPASS_OTP
+  process.env.DEMO_AUTH_BYPASS_OTP = 'true'
+  context.after(() => {
+    if (originalBypass === undefined) delete process.env.DEMO_AUTH_BYPASS_OTP
+    else process.env.DEMO_AUTH_BYPASS_OTP = originalBypass
+  })
+
+  stub(context, User, 'exists', async () => true)
+  let response = createResponse()
+  await authController.sendSignupOtp({
+    body: { name: 'Duplicate Fan', email: 'duplicate@example.test', password: 'ValidPass1!' }
+  }, response)
+  assert.equal(response.statusCode, 409)
+
+  stub(context, User, 'exists', async () => false)
+  response = createResponse()
+  await authController.sendSignupOtp({
+    body: { name: 'Invalid Fan', email: 'not-an-email', password: 'ValidPass1!' }
+  }, response)
+  assert.equal(response.statusCode, 400)
+
+  response = createResponse()
+  await authController.sendSignupOtp({
+    body: { name: 'Weak Fan', email: 'weak@example.test', password: 'password' }
+  }, response)
+  assert.equal(response.statusCode, 400)
 })
 
 test('login issues a JWT cookie and admin-only match actions reject fans', async (context) => {
@@ -136,6 +220,12 @@ test('login issues a JWT cookie and admin-only match actions reject fans', async
     },
   }))
   stub(context, User, 'findById', async (id) => users.get(String(id)) || null)
+
+  const incorrectLoginResponse = createResponse()
+  await authController.loginUser({
+    body: { email: 'fan@example.test', password: 'WrongPass1!' },
+  }, incorrectLoginResponse)
+  assert.equal(incorrectLoginResponse.statusCode, 401)
 
   const loginResponse = createResponse()
   await authController.loginUser({
