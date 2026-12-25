@@ -152,11 +152,20 @@ export default function useSocket({
       }
 
       socket.onerror = () => {
+        console.error('[WebSocket] Connection error', {
+          matchId: matchId || null,
+          channels: channelKey,
+        })
         socket.close()
       }
 
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         if (disposed) return
+        console.warn('[WebSocket] Connection closed', {
+          matchId: matchId || null,
+          channels: channelKey,
+          code: event.code,
+        })
         setStatus('reconnecting')
         retryAttempt += 1
         const delay = Math.min(1000 * (2 ** Math.min(retryAttempt - 1, 4)), 15000)

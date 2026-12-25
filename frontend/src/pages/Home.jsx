@@ -24,6 +24,10 @@ function EmptyState({ title, description, isLoading = false }) {
   )
 }
 
+function getRequestErrorMessage(error, fallback) {
+  return error.response?.data?.message || fallback
+}
+
 function LiveMatchSubscriptions({ liveMatches, onBall, onMatchUpdate }) {
   return liveMatches.map((match) => (
     <LiveMatchSubscription
@@ -50,30 +54,13 @@ export default function Home() {
   const [liveMatches, setLiveMatches] = useState([])
   const [upcomingMatches, setUpcomingMatches] = useState([])
   const [recentResults, setRecentResults] = useState([])
-  const [matchesLoading, setMatchesLoading] = useState(true)
-  const [matchesError, setMatchesError] = useState('')
+  const [liveMatchesLoading, setLiveMatchesLoading] = useState(true)
+  const [upcomingMatchesLoading, setUpcomingMatchesLoading] = useState(true)
+  const [recentResultsLoading, setRecentResultsLoading] = useState(true)
+  const [liveMatchesError, setLiveMatchesError] = useState('')
+  const [upcomingMatchesError, setUpcomingMatchesError] = useState('')
+  const [recentResultsError, setRecentResultsError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
-
-  const refreshMatches = useCallback(() => {
-    Promise.all([
-      api.get('/matches', { params: { status: 'live', limit: 50, page: 1 } }),
-      api.get('/matches', { params: { status: 'upcoming', limit: 12, page: 1 } }),
-      api.get('/matches', { params: { status: 'completed', limit: 4, page: 1 } }),
-    ])
-      .then(([liveResponse, upcomingResponse, completedResponse]) => {
-        setLiveMatches(Array.isArray(liveResponse.data.matches) ? liveResponse.data.matches : [])
-        setUpcomingMatches(Array.isArray(upcomingResponse.data.matches) ? upcomingResponse.data.matches : [])
-        setRecentResults(
-          (Array.isArray(completedResponse.data.matches) ? completedResponse.data.matches : [])
-            .slice(0, 4)
-            .map((match) => ({ ...match, id: match.matchId }))
-        )
-        setMatchesError('')
-      })
-      .catch((error) => {
-        setMatchesError(error.response?.data?.message || 'Live matches could not be refreshed.')
-      })
-  }, [])
 
   const updateLiveScore = useCallback((_ball, scoreSnapshot) => {
     if (
@@ -101,36 +88,63 @@ export default function Home() {
 
   useEffect(() => {
     let active = true
-    setMatchesLoading(true)
-    Promise.all([
-      api.get('/matches', { params: { status: 'live', limit: 50, page: 1 } }),
-      api.get('/matches', { params: { status: 'upcoming', limit: 12, page: 1 } }),
-      api.get('/matches', { params: { status: 'completed', limit: 4, page: 1 } }),
-    ])
-      .then(([liveResponse, upcomingResponse, completedResponse]) => {
+    setLiveMatchesLoading(true)
+    setUpcomingMatchesLoading(true)
+    setRecentResultsLoading(true)
+
+    api.get('/matches', { params: { status: 'live', limit: 50, page: 1 } })
+      .then(({ data }) => {
         if (!active) return
-        setLiveMatches(
-          Array.isArray(liveResponse.data.matches) ? liveResponse.data.matches : []
-        )
-        setUpcomingMatches(
-          Array.isArray(upcomingResponse.data.matches) ? upcomingResponse.data.matches : []
-        )
-        setRecentResults(
-          (Array.isArray(completedResponse.data.matches) ? completedResponse.data.matches : [])
-            .slice(0, 4)
-            .map((match) => ({ ...match, id: match.matchId }))
-        )
-        setMatchesError('')
+        setLiveMatches(Array.isArray(data.matches) ? data.matches : [])
+        setLiveMatchesError('')
       })
       .catch((error) => {
         if (active) {
-          setMatchesError(
-            error.response?.data?.message || 'Live matches could not be loaded.'
+          setLiveMatchesError(
+            getRequestErrorMessage(error, 'Live matches could not be loaded.')
           )
         }
       })
       .finally(() => {
-        if (active) setMatchesLoading(false)
+        if (active) setLiveMatchesLoading(false)
+      })
+
+    api.get('/matches', { params: { status: 'upcoming', limit: 12, page: 1 } })
+      .then(({ data }) => {
+        if (!active) return
+        setUpcomingMatches(Array.isArray(data.matches) ? data.matches : [])
+        setUpcomingMatchesError('')
+      })
+      .catch((error) => {
+        if (active) {
+          setUpcomingMatchesError(
+            getRequestErrorMessage(error, 'Upcoming matches could not be loaded.')
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setUpcomingMatchesLoading(false)
+      })
+
+    api.get('/matches', { params: { status: 'completed', limit: 4, page: 1 } })
+      .then(({ data }) => {
+        if (!active) return
+        setRecentResults(
+          (Array.isArray(data.matches) ? data.matches : [])
+            .slice(0, 4)
+            .map((match) => ({ ...match, id: match.matchId }))
+          )
+        setRecentResultsError('')
+      })
+      .catch((error) => {
+        if (active) {
+          setRecentResultsError(
+            getRequestErrorMessage(error, 'Recent results could not be loaded.')
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setRecentResultsLoading(false)
       })
 
     return () => {
@@ -247,14 +261,14 @@ export default function Home() {
               All matches <span aria-hidden="true">→</span>
             </Link>
           </div>
-          {matchesError ? (
+          {liveMatchesError ? (
             <div className="mt-5 rounded-2xl border border-rose-200 bg-white px-6 py-7 text-center">
-              <p className="text-sm text-rose-700" role="alert">{matchesError}</p>
+              <p className="text-sm text-rose-700" role="alert">{liveMatchesError}</p>
               <button
                 type="button"
                 onClick={() => {
-                  setMatchesError('')
-                  setMatchesLoading(true)
+                  setLiveMatchesError('')
+                  setLiveMatchesLoading(true)
                   setReloadKey((key) => key + 1)
                 }}
                 className="mt-3 text-sm font-semibold text-[#2563EB]"
@@ -262,7 +276,7 @@ export default function Home() {
                 Try again
               </button>
             </div>
-          ) : matchesLoading ? (
+          ) : liveMatchesLoading ? (
             <EmptyState
               title="Loading live matches"
               description="Fetching the latest match details."
@@ -294,15 +308,15 @@ export default function Home() {
               Upcoming matches
             </h2>
           </div>
-          {matchesLoading ? (
+          {upcomingMatchesLoading ? (
             <EmptyState
               title="Loading upcoming matches"
               description="Fetching the latest match details."
               isLoading
             />
-          ) : matchesError ? (
+          ) : upcomingMatchesError ? (
             <p className="mt-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-              Upcoming matches are unavailable while the match service is offline.
+              {upcomingMatchesError}
             </p>
           ) : upcomingMatches.length > 0 ? (
             <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -320,8 +334,8 @@ export default function Home() {
 
         <RecentResults
           results={recentResults}
-          isLoading={matchesLoading}
-          error={matchesError}
+          isLoading={recentResultsLoading}
+          error={recentResultsError}
         />
 
         <section className="mt-12" aria-labelledby="quick-access-heading">
