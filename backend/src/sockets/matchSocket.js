@@ -7,7 +7,12 @@ const Commentary = require('../models/Commentary')
 const Match = require('../models/Match')
 const User = require('../models/User')
 const { COOKIE_NAME } = require('../utils/generateToken')
-const { subscribeMatch, publishMatchEvent } = require('../services/redisPubSubService')
+const {
+  subscribeMatch,
+  subscribeLeaderboard,
+  publishMatchEvent,
+  publishLeaderboardEvent,
+} = require('../services/redisPubSubService')
 
 const clientsByMatch = new Map()
 const leaderboardClients = new Set()
@@ -413,6 +418,16 @@ async function handleMatchConnection(socket, {
 
   if (matchId === null) {
     leaderboardClients.add(clientState)
+    await subscribeLeaderboard((event) => {
+      if (
+        !event ||
+        typeof event.type !== 'string' ||
+        event.type !== 'leaderboard.updated'
+      ) return
+      for (const remoteClient of leaderboardClients) {
+        if (remoteClient.active) sendJson(remoteClient, JSON.stringify(event))
+      }
+    })
   } else {
     let clients = clientsByMatch.get(matchId)
     if (!clients) {
@@ -645,6 +660,9 @@ function publishLeaderboardUpdate(identity) {
       recipientCount += 1
     }
   }
+  void publishLeaderboardEvent(JSON.parse(json)).catch((error) => {
+    console.error(`[Redis] leaderboard publish failed: ${error.name || 'Error'}`)
+  })
   return recipientCount
 }
 

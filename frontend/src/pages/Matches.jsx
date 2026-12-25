@@ -187,7 +187,6 @@ export default function Matches() {
     let active = true
     setLoading(true)
     setLoadingMore(false)
-    setMatches([])
     setError('')
     const timer = window.setTimeout(() => {
       api.get('/matches', { params: filters })
@@ -224,7 +223,7 @@ export default function Matches() {
           if (!active) return
           setError(requestError.response?.data?.message || 'Matches could not be refreshed.')
         })
-    }, 3000)
+    }, 1000)
     return () => {
       active = false
       window.clearInterval(interval)

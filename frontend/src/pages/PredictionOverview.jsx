@@ -75,7 +75,7 @@ export default function PredictionOverview() {
     loadMatches()
     const interval = window.setInterval(() => {
       if (active) void loadMatches()
-    }, 3000)
+    }, 1000)
     return () => {
       active = false
       window.clearInterval(interval)

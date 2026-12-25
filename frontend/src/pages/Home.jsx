@@ -178,7 +178,7 @@ export default function Home() {
           setRecentResultsError('')
         })
         .catch(() => {})
-    }, 3000)
+    }, 1000)
     return () => window.clearInterval(interval)
   }, [])
 

@@ -77,7 +77,7 @@ export default function useLiveMatch(initialMatch, initialBall = null, onDeliver
           ))
         })
         .catch(() => {})
-    }, 3000)
+    }, 1000)
     return () => window.clearInterval(interval)
   }, [initialMatch?.matchId, match?.status])
 

@@ -214,7 +214,7 @@ export default function MatchPage() {
       refreshMatch()
       refreshBalls(latestSeq)
       refreshCommentary()
-    }, 3000)
+    }, 1000)
     return () => window.clearInterval(interval)
   }, [match?.status, latestSeq, refreshMatch, refreshBalls, refreshCommentary])
 

@@ -66,7 +66,9 @@ function createRedisClient(redisUrl) {
 async function restoreSubscriptions() {
   if (!subscriber || subscriber.status !== 'ready' || closing) return
   const channels = [...handlersByMatch.keys()].map((matchId) =>
-    `krikbuzz:match:${matchId}:events`
+    matchId === '*leaderboard*'
+      ? 'krikbuzz:leaderboard:events'
+      : `krikbuzz:match:${matchId}:events`
   )
   if (channels.length > 0) await subscriber.subscribe(...channels)
 }
@@ -91,6 +93,15 @@ async function ensureRedis() {
     subscriber = createRedisClient(redisUrl)
     subscriber.on('message', (channel, raw) => {
       try {
+        if (channel === 'krikbuzz:leaderboard:events') {
+          const event = JSON.parse(raw)
+          if (event?.originInstanceId === instanceId) return
+          const eventId = eventIdentity(event)
+          if (hasSeenEvent('*leaderboard*', eventId)) return
+          rememberEvent('*leaderboard*', eventId)
+          for (const handler of handlersByMatch.get('*leaderboard*') || []) handler(event)
+          return
+        }
         const prefix = 'krikbuzz:match:'
         if (!channel.startsWith(prefix) || !channel.endsWith(':events')) return
         const matchId = channel.slice(prefix.length, -':events'.length)
@@ -138,6 +149,39 @@ async function subscribeMatch(matchId, handler) {
     console.error(`[Redis] subscribe failed: ${error.name || 'Error'}`)
     return false
   }
+}
+
+async function subscribeLeaderboard(handler) {
+    if (typeof handler !== 'function') return false
+    if (!handlersByMatch.has('*leaderboard*')) handlersByMatch.set('*leaderboard*', new Set())
+    handlersByMatch.get('*leaderboard*').add(handler)
+    if (!await ensureRedis()) return false
+    try {
+      await subscriber.subscribe('krikbuzz:leaderboard:events')
+      return true
+    } catch (error) {
+      console.error(`[Redis] leaderboard subscribe failed: ${error.name || 'Error'}`)
+      return false
+    }
+}
+
+async function publishLeaderboardEvent(event) {
+    if (!event) return false
+    if (!await ensureRedis()) return false
+    try {
+      await publisher.publish(
+        'krikbuzz:leaderboard:events',
+        JSON.stringify({
+          ...event,
+          originInstanceId: instanceId,
+          eventId: eventIdentity(event),
+        })
+      )
+      return true
+    } catch (error) {
+      console.error(`[Redis] leaderboard publish failed: ${error.name || 'Error'}`)
+      return false
+    }
 }
 
 async function publishMatchEvent(matchId, event) {
@@ -208,7 +252,9 @@ async function closeRedis() {
 module.exports = {
   instanceId,
   subscribeMatch,
+  subscribeLeaderboard,
   publishMatchEvent,
+  publishLeaderboardEvent,
   checkDistributedLimit,
   closeRedis,
 }
