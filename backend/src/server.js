@@ -18,24 +18,15 @@ const server = http.createServer(app)
 let serverStarted = false
 configureWebSocketServer(server)
 
-function logSmtpVerificationFailure(error) {
-  const diagnostics = error.smtpDiagnostics || {}
-  const safeDetails = {
-    code: typeof diagnostics.code === 'string' ? diagnostics.code : 'unknown',
-    command: typeof diagnostics.command === 'string' ? diagnostics.command : 'unknown',
-    responseCode: Number.isInteger(diagnostics.responseCode)
-      ? diagnostics.responseCode
-      : null,
-    response: typeof diagnostics.response === 'string'
-      ? diagnostics.response
-      : 'No SMTP response message provided'
-  }
-
-  console.error(`[SMTP] verification failed: ${JSON.stringify(safeDetails)}`)
-}
-
 function validateStartupConfig() {
-  const requiredVariables = ['MONGO_URI', 'JWT_SECRET', 'COOKIE_SECRET', 'CLIENT_URL']
+  const requiredVariables = [
+    'MONGO_URI',
+    'JWT_SECRET',
+    'COOKIE_SECRET',
+    'CLIENT_URL',
+    'RESEND_API_KEY',
+    'RESEND_FROM_EMAIL'
+  ]
   const missingVariables = requiredVariables.filter((name) => !process.env[name])
 
   if (missingVariables.length) {
@@ -123,15 +114,15 @@ async function startServer() {
       console.error('MATCH_DATA_MODE must be either "demo" or "real"')
     }
 
-    if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
+    if (process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL) {
       try {
         await verifyEmailConfiguration()
-        console.log('Gmail SMTP configuration verified')
+        console.log('Resend email configuration present')
       } catch (error) {
-        logSmtpVerificationFailure(error)
+        console.error(`[Email] configuration invalid: ${error.code || 'EMAIL_CONFIG_MISSING'}`)
       }
     } else {
-      console.warn('Gmail SMTP is not configured; email OTP signup is unavailable')
+      console.warn('Resend email is not configured; email OTP signup is unavailable')
     }
   })
 }

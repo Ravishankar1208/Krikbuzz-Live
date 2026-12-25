@@ -1,78 +1,61 @@
-const nodemailer = require('nodemailer')
+const { Resend } = require('resend')
 
-let transporter
+let resendClient
 
-function redactSecret(text, secret) {
-  if (!secret) return text
-
-  const variants = new Set([secret, secret.replace(/\s+/g, '')])
-  for (const variant of variants) {
-    if (!variant) continue
-    const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    text = text.replace(new RegExp(escaped, 'gi'), '[redacted]')
-  }
-  return text
-}
-
-function sanitizeSmtpText(value) {
+function sanitizeProviderText(value) {
   let text = typeof value === 'string' ? value : ''
-  text = redactSecret(text, process.env.GMAIL_APP_PASSWORD || '')
-  text = redactSecret(text, process.env.GMAIL_USER || '')
   text = text
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/re_[A-Za-z0-9_-]+/gi, '[redacted-api-key]')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
     .replace(
-      /\b(password|app[\s_-]*password|credential|authorization|access[\s_-]*token|refresh[\s_-]*token)\b\s*[:=]\s*["']?[^\s,"']+/gi,
+      /\b(api[_ -]?key|authorization|bearer|password|token)\b\s*[:=]?\s*["']?[^\s,"']+/gi,
       '$1=[redacted]'
     )
-    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
     .trim()
 
-  return text.slice(0, 240) || 'No SMTP response message provided'
+  return text.slice(0, 240) || 'No provider response message available'
 }
 
-function sanitizeSmtpIdentifier(value) {
-  if (typeof value !== 'string' || !value) return 'unknown'
-  return sanitizeSmtpText(value).replace(/[^A-Za-z0-9_. -]/g, '_').slice(0, 64) || 'unknown'
-}
-
-function getSmtpDiagnostics(error) {
-  const response = typeof error.response === 'string' && error.response
-    ? error.response
-    : error.message
+function getProviderDiagnostics(error) {
+  const details = error && typeof error === 'object'
+    ? error
+    : { message: String(error || '') }
 
   return {
-    code: sanitizeSmtpIdentifier(error.code),
-    command: sanitizeSmtpIdentifier(error.command),
-    responseCode: Number.isInteger(error.responseCode) ? error.responseCode : null,
-    response: sanitizeSmtpText(response)
+    name: sanitizeProviderText(details.name).replace(/[^A-Za-z0-9_. -]/g, '_').slice(0, 64),
+    statusCode: Number.isInteger(details.statusCode)
+      ? details.statusCode
+      : (Number.isInteger(details.status) ? details.status : null),
+    message: sanitizeProviderText(details.message)
   }
 }
 
-function getTransporter() {
-  const user = process.env.GMAIL_USER
-  const appPassword = process.env.GMAIL_APP_PASSWORD
+function getEmailConfig() {
+  const apiKey = typeof process.env.RESEND_API_KEY === 'string'
+    ? process.env.RESEND_API_KEY.trim()
+    : ''
+  const from = typeof process.env.RESEND_FROM_EMAIL === 'string'
+    ? process.env.RESEND_FROM_EMAIL.trim()
+    : ''
 
-  if (!user || !appPassword) {
-    const error = new Error('Gmail SMTP is not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD.')
+  if (!apiKey || !from) {
+    const error = new Error('Resend email is not configured.')
     error.statusCode = 503
+    error.code = 'EMAIL_CONFIG_MISSING'
     throw error
   }
 
-  if (!transporter) {
-    transporter = nodemailer.createTransport({
-      host: 'smtp.gmail.com',
-      port: 465,
-      secure: true,
-      auth: {
-        user,
-        pass: appPassword.replace(/\s+/g, '')
-      }
-    })
-  }
+  return { apiKey, from }
+}
 
-  return transporter
+function getResendClient() {
+  if (!resendClient) {
+    const { apiKey } = getEmailConfig()
+    resendClient = new Resend(apiKey)
+  }
+  return resendClient
 }
 
 function escapeHtml(value) {
@@ -86,32 +69,46 @@ function escapeHtml(value) {
 }
 
 async function sendSignupOtpEmail({ email, name, otp, expiryMinutes }) {
+  const { from } = getEmailConfig()
+  let result
   try {
-    await getTransporter().sendMail({
-      from: `"Krikbuzz Live" <${process.env.GMAIL_USER}>`,
-      to: email,
+    result = await getResendClient().emails.send({
+      from,
+      to: [email],
       subject: 'Your Krikbuzz Live verification code',
       text: `Hello ${name},\n\nYour Krikbuzz Live verification code is ${otp}. It expires in ${expiryMinutes} minutes. Do not share this code with anyone.\n\nIf you did not request this code, you can ignore this email.`,
       html: `<p>Hello ${escapeHtml(name)},</p><p>Your Krikbuzz Live verification code is <strong>${otp}</strong>.</p><p>This code expires in ${expiryMinutes} minutes. Do not share it with anyone.</p><p>If you did not request this code, you can ignore this email.</p>`
     })
-  } catch (_error) {
-    console.error(`[SMTP] OTP email delivery failed: ${JSON.stringify(getSmtpDiagnostics(_error))}`)
+  } catch (providerError) {
+    console.error(`[Email] OTP delivery failed: ${JSON.stringify(getProviderDiagnostics(providerError))}`)
     const error = new Error('Unable to deliver the verification email. Please try again later.')
-    error.statusCode = 503
+    error.statusCode = providerError?.statusCode === 429 ? 429 : 503
+    error.code = 'EMAIL_DELIVERY_FAILED'
     throw error
   }
+
+  if (result?.error) {
+    console.error(`[Email] OTP delivery rejected: ${JSON.stringify(getProviderDiagnostics(result.error))}`)
+    const error = new Error('Unable to deliver the verification email. Please try again later.')
+    error.statusCode = result.error.statusCode === 429 ? 429 : 503
+    error.code = 'EMAIL_DELIVERY_FAILED'
+    throw error
+  }
+
+  return { id: result?.data?.id || null }
 }
 
 async function verifyEmailConfiguration() {
-  try {
-    await getTransporter().verify()
-  } catch (originalError) {
-    const error = new Error(
-      'Gmail SMTP verification failed. Check GMAIL_USER and GMAIL_APP_PASSWORD.'
-    )
-    error.smtpDiagnostics = getSmtpDiagnostics(originalError)
-    throw error
-  }
+  getEmailConfig()
+  return { configured: true }
 }
 
-module.exports = { sendSignupOtpEmail, verifyEmailConfiguration }
+function setResendClientForTests(client) {
+  resendClient = client
+}
+
+module.exports = {
+  sendSignupOtpEmail,
+  verifyEmailConfiguration,
+  setResendClientForTests
+}
