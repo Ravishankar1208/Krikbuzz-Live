@@ -20,6 +20,8 @@ function getErrorMessage(error, fallback) {
 export default function Signup() {
   const { signup, verifySignupOtp, resendSignupOtp } = useAuth()
   const navigate = useNavigate()
+  const isDemoOtpBypass =
+    import.meta.env.VITE_DEMO_AUTH_BYPASS_OTP === 'true'
   const [step, setStep] = useState('details')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
@@ -84,12 +86,7 @@ export default function Signup() {
         password
       })
       if (response?.token && response?.user) {
-        navigate('/login', {
-          replace: true,
-          state: {
-            successMessage: 'Account created successfully. You can now log in.'
-          }
-        })
+        navigate('/', { replace: true })
         return
       }
       if (response?.verificationRequired) {
@@ -100,7 +97,12 @@ export default function Signup() {
       }
     } catch (error) {
       setErrorMessage(
-        getErrorMessage(error, 'Unable to send a verification email. Please try again.')
+        getErrorMessage(
+          error,
+          isDemoOtpBypass
+            ? 'Unable to create your account. Please try again.'
+            : 'Unable to send a verification email. Please try again.'
+        )
       )
     } finally {
       setIsLoading(false)
@@ -271,7 +273,9 @@ export default function Signup() {
               disabled={isLoading}
               className="w-full rounded-xl bg-blue-700 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {isLoading ? 'Sending code…' : 'Send verification code'}
+              {isLoading
+                ? (isDemoOtpBypass ? 'Creating Account...' : 'Sending code…')
+                : (isDemoOtpBypass ? 'Create Account' : 'Send verification code')}
             </button>
           </form>
         ) : (
