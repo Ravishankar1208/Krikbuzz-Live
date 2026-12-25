@@ -12,10 +12,16 @@ const aiRoutes = require('./routes/aiRoutes')
 const errorMiddleware = require('./middleware/errorMiddleware')
 
 const app = express()
+const clientOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean)
 
 app.use(helmet())
 app.use(cors({
-  origin: process.env.CLIENT_URL || 'http://localhost:5173',
+  origin: (origin, callback) => {
+    callback(null, clientOrigins.includes(origin))
+  },
   credentials: true
 }))
 app.use(express.json({ limit: '10kb' }))
