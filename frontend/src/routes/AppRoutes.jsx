@@ -40,11 +40,16 @@ export default function AppRoutes() {
       <Route path="/matches" element={<Matches />} />
       <Route path="/matches/overview" element={<Navigate to="/" replace />} />
       <Route path="/matches/:id" element={<MatchPage />} />
+      <Route path="/predictions" element={<Navigate to="/predictions/demo" replace />} />
+      <Route path="/leaderboard" element={<Navigate to="/leaderboard/overall" replace />} />
       <Route path="/predictions/overview" element={<PredictionOverview />} />
       <Route path="/predictions/:id" element={<Predictions />} />
       <Route path="/leaderboard/:id" element={<Leaderboard />} />
+      <Route path="/fan-chat" element={<Navigate to="/chat/demo" replace />} />
+      <Route path="/chat" element={<Navigate to="/chat/demo" replace />} />
       <Route path="/chat/general" element={<Navigate to="/" replace />} />
       <Route path="/chat/:id" element={<Chat />} />
+      <Route path="/ask" element={<Navigate to="/ask/demo" replace />} />
       <Route path="/ask/match" element={<Navigate to="/" replace />} />
       <Route path="/ask/:id" element={<AskMatch />} />
       <Route path="/login" element={<Login />} />

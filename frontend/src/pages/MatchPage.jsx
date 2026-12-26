@@ -61,6 +61,7 @@ export default function MatchPage() {
 
   useEffect(() => {
     let active = true
+    const controller = new AbortController()
 
     async function loadMatch() {
       setLoading(true)
@@ -73,11 +74,16 @@ export default function MatchPage() {
 
       try {
         const [matchResult, ballsResult, commentaryResult] = await Promise.allSettled([
-          api.get(`/matches/${encodeURIComponent(id)}`),
+          api.get(`/matches/${encodeURIComponent(id)}`, {
+            signal: controller.signal,
+          }),
           api.get(`/matches/${encodeURIComponent(id)}/balls`, {
             params: { since: 0 },
+            signal: controller.signal,
           }),
-          api.get(`/matches/${encodeURIComponent(id)}/commentary`),
+          api.get(`/matches/${encodeURIComponent(id)}/commentary`, {
+            signal: controller.signal,
+          }),
         ])
         if (matchResult.status === 'rejected') throw matchResult.reason
         if (ballsResult.status === 'rejected') throw ballsResult.reason
@@ -111,11 +117,15 @@ export default function MatchPage() {
         }
       } catch (requestError) {
         if (active) {
-          setError(
-            requestError.response?.data?.message ||
-            requestError.message ||
-            'Unable to load this match.'
-          )
+          if (requestError.response?.data?.message) {
+            setError(requestError.response.data.message)
+          } else if (requestError.code === 'ECONNABORTED') {
+            setError('The backend is taking too long to respond. Please retry.')
+          } else if (!requestError.response) {
+            setError('Unable to reach the match service. It may be starting up; please retry.')
+          } else {
+            setError('Unable to load this match.')
+          }
         }
       } finally {
         if (active) setLoading(false)
@@ -125,6 +135,7 @@ export default function MatchPage() {
     loadMatch()
     return () => {
       active = false
+      controller.abort()
     }
   }, [id, reloadKey])
 
